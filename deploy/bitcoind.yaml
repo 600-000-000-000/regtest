@@ -1,0 +1,71 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: bitcoind
+spec:
+  selector:
+    app: bitcoind
+  ports:
+    - name: rpc
+      port: 18443
+    - name: p2p
+      port: 18444
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: bitcoind
+spec:
+  serviceName: bitcoind
+  replicas: 1
+  selector:
+    matchLabels:
+      app: bitcoind
+  template:
+    metadata:
+      labels:
+        app: bitcoind
+    spec:
+      containers:
+        - name: bitcoind
+          image: bitcoin/bitcoin:29.1
+          command: ["bitcoind"]
+          args:
+            - -regtest
+            - -datadir=/data
+            - -printtoconsole
+            - -server
+            - -txindex=1                 # explorer looks up arbitrary txids
+            - -fallbackfee=0.0002        # regtest has no fee estimates
+            - -rpcbind=0.0.0.0
+            - -rpcallowip=0.0.0.0/0
+            - -rpcport=18443
+            - -rpcthreads=16
+            - -rpcworkqueue=128
+            - -rpcuser=$(RPC_USER)
+            - -rpcpassword=$(RPC_PASS)
+          env:
+            - name: RPC_USER
+              valueFrom: { secretKeyRef: { name: regtest-rpc, key: user } }
+            - name: RPC_PASS
+              valueFrom: { secretKeyRef: { name: regtest-rpc, key: password } }
+          ports:
+            - containerPort: 18443
+            - containerPort: 18444
+          readinessProbe:
+            tcpSocket: { port: 18443 }
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 1Gi }
+          volumeMounts:
+            - name: data
+              mountPath: /data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 5Gi

@@ -1,0 +1,99 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: regtest-app-data
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: regtest-app
+spec:
+  replicas: 1            # SQLite on a RWO volume: keep this at 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: regtest-app
+  template:
+    metadata:
+      labels:
+        app: regtest-app
+    spec:
+      securityContext:
+        fsGroup: 10001
+      containers:
+        - name: app
+          image: ghcr.io/OWNER/600-regtest:latest   # set your GHCR owner
+          env:
+            - name: BITCOIND_URL
+              value: http://bitcoind:18443
+            - name: BITCOIND_USER
+              valueFrom: { secretKeyRef: { name: regtest-rpc, key: user } }
+            - name: BITCOIND_PASS
+              valueFrom: { secretKeyRef: { name: regtest-rpc, key: password } }
+            - name: ELECTRUM_WS
+              value: wss://electrs.regtest.600.wtf
+            - name: FAUCET_SAT
+              value: "10000000"      # 0.1 BTC per claim
+            - name: LN_FAUCET_SAT
+              value: "100000"
+            - name: FAUCET_COOLDOWN_SECS
+              value: "600"
+            - name: FAUCET_HOURLY_LIMIT
+              value: "300"
+          ports:
+            - containerPort: 8000
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8000 }
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket: { port: 8000 }
+            periodSeconds: 30
+          resources:
+            requests: { cpu: 20m, memory: 32Mi }
+            limits: { memory: 256Mi }
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: regtest-app-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: regtest-app
+spec:
+  selector:
+    app: regtest-app
+  ports:
+    - port: 80
+      targetPort: 8000
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: regtest-app
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: [regtest.600.wtf]
+      secretName: regtest-app-tls
+  rules:
+    - host: regtest.600.wtf
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: regtest-app
+                port: { number: 80 }

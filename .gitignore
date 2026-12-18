@@ -1,0 +1,7 @@
+node_modules/
+frontend/dist/
+backend/target/
+data/
+*.sqlite*
+.env
+deploy/secret.yaml

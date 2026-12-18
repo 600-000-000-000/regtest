@@ -1,0 +1,110 @@
+# Fulcrum: Electrum server. TCP 50001 for desktop wallets, WebSocket 50003 for
+# the browser wallet (exposed as wss://electrs.regtest.600.wtf via Traefik).
+apiVersion: v1
+kind: Service
+metadata:
+  name: fulcrum
+spec:
+  selector:
+    app: fulcrum
+  ports:
+    - name: tcp
+      port: 50001
+    - name: ws
+      port: 50003
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: fulcrum
+spec:
+  serviceName: fulcrum
+  replicas: 1
+  selector:
+    matchLabels:
+      app: fulcrum
+  template:
+    metadata:
+      labels:
+        app: fulcrum
+    spec:
+      containers:
+        - name: fulcrum
+          image: cculianu/fulcrum:latest   # pin a version tag once it works
+          command: ["sh", "-c"]
+          args:
+            - |
+              cat > /tmp/fulcrum.conf <<CONF
+              datadir = /data
+              bitcoind = bitcoind:18443
+              rpcuser = $RPC_USER
+              rpcpassword = $RPC_PASS
+              tcp = 0.0.0.0:50001
+              ws = 0.0.0.0:50003
+              peering = false
+              announce = false
+              polltime = 1
+              CONF
+              exec Fulcrum /tmp/fulcrum.conf
+          env:
+            - name: RPC_USER
+              valueFrom: { secretKeyRef: { name: regtest-rpc, key: user } }
+            - name: RPC_PASS
+              valueFrom: { secretKeyRef: { name: regtest-rpc, key: password } }
+          ports:
+            - containerPort: 50001
+            - containerPort: 50003
+          readinessProbe:
+            tcpSocket: { port: 50001 }
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 50m, memory: 256Mi }
+            limits: { memory: 1Gi }
+          volumeMounts:
+            - name: data
+              mountPath: /data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 2Gi
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: fulcrum-ws
+  annotations:
+    # adjust to your issuer; Traefik currently serves its default cert for this host
+    cert-manager.io/cluster-issuer: letsencrypt
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: [electrs.regtest.600.wtf]
+      secretName: electrs-regtest-tls
+  rules:
+    - host: electrs.regtest.600.wtf
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: fulcrum
+                port: { number: 50003 }
+---
+# Optional: raw Electrum TCP for desktop wallets (needs a Traefik entrypoint
+# named "electrum" on :50001 in the k3s Traefik HelmChartConfig).
+# apiVersion: traefik.io/v1alpha1
+# kind: IngressRouteTCP
+# metadata:
+#   name: fulcrum-tcp
+# spec:
+#   entryPoints: [electrum]
+#   routes:
+#     - match: HostSNI(`*`)
+#       services:
+#         - name: fulcrum
+#           port: 50001

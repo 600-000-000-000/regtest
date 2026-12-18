@@ -1,0 +1,10 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: regtest
+resources:
+  - namespace.yaml
+  # - secret.yaml        # copy secret.example.yaml -> secret.yaml (gitignored) and fill in, or use sealed-secrets/sops
+  - bitcoind.yaml        # drop this if you already run a regtest bitcoind; point BITCOIND_URL at it
+  - fulcrum.yaml
+  - miner.yaml
+  - app.yaml

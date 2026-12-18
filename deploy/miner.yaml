@@ -1,0 +1,35 @@
+# Mines one regtest block every 10 minutes (on the wall-clock :00, :10, …) to
+# the faucet wallet, which keeps the faucet topped up and confirms txs.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: miner
+spec:
+  schedule: "*/10 * * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 120
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: mine
+              image: bitcoin/bitcoin:29.1
+              command: ["sh", "-c"]
+              args:
+                - |
+                  set -e
+                  cli() { bitcoin-cli -regtest -rpcconnect=bitcoind -rpcport=18443 -rpcuser="$RPC_USER" -rpcpassword="$RPC_PASS" "$@"; }
+                  cli loadwallet faucet >/dev/null 2>&1 || true
+                  addr=$(cli -rpcwallet=faucet getnewaddress mining bech32)
+                  cli generatetoaddress 1 "$addr"
+              env:
+                - name: RPC_USER
+                  valueFrom: { secretKeyRef: { name: regtest-rpc, key: user } }
+                - name: RPC_PASS
+                  valueFrom: { secretKeyRef: { name: regtest-rpc, key: password } }
