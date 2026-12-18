@@ -6,6 +6,7 @@ mod explorer;
 mod faucet;
 mod ln;
 mod rpc;
+mod schema;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -224,7 +225,7 @@ async fn main() {
         .nest("/v1", v1)
         .route("/healthz", get(health))
         .route("/docs", get(api::swagger))
-        .route("/openapi.yaml", get(api::openapi))
+        .route("/openapi.json", get(api::openapi))
         .fallback_service(spa)
         .layer(axum::middleware::from_fn(api::api_host))
         .layer(TraceLayer::new_for_http())

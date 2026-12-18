@@ -12,18 +12,22 @@ use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Response};
 use bitcoin::secp256k1::rand::{RngCore, thread_rng};
 use rusqlite::{OptionalExtension, params};
-use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::AppState;
 use crate::db::now;
 use crate::error::{ApiError, AppResult};
+use crate::events::Event;
 use crate::ln::{account_from_token, account_id, balance, ensure_account};
+use crate::schema::{
+    ApiDoc, Balance, ErrorBody, Invoice, InvoiceFilter, InvoiceList, InvoiceListQuery,
+    InvoiceStatus, LedgerEntry, LedgerKind, PageQuery, PaymentList, TokenResponse, WsQuery,
+};
+use utoipa::OpenApi;
 
 const DOCS: &str = include_str!("api_docs.html");
 const SWAGGER: &str = include_str!("swagger.html");
-const OPENAPI: &str = include_str!("openapi.yaml");
 
 /// On the api.* host, serve the docs at `/` and keep the SPA away.
 pub async fn api_host(req: Request, next: Next) -> Response {
@@ -37,7 +41,7 @@ pub async fn api_host(req: Request, next: Next) -> Response {
         if path == "/" {
             return Html(DOCS).into_response();
         }
-        if !path.starts_with("/v1") && !matches!(path, "/healthz" | "/docs" | "/openapi.yaml") {
+        if !path.starts_with("/v1") && !matches!(path, "/healthz" | "/docs" | "/openapi.json") {
             return ApiError::not_found("Not found, see / for the API docs").into_response();
         }
     }
@@ -53,114 +57,134 @@ pub async fn swagger() -> Html<&'static str> {
     Html(SWAGGER)
 }
 
+/// Generated OpenAPI document (`/openapi.json`).
 pub async fn openapi() -> impl IntoResponse {
+    let spec = ApiDoc::openapi().to_pretty_json().unwrap_or_default();
     (
         [
-            (header::CONTENT_TYPE, "application/yaml; charset=utf-8"),
+            (header::CONTENT_TYPE, "application/json"),
             (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
         ],
-        OPENAPI,
+        spec,
     )
 }
 
-/// A fresh random API token. Nothing is stored until it's first used.
-pub async fn create_account() -> Json<Value> {
+/// Create an API token
+///
+/// Returns 32 random bytes as hex. Nothing is stored until the token is first used, and lost tokens
+/// can't be recovered.
+#[utoipa::path(post, path = "/v1/accounts", tag = "account", security(()),
+    responses((status = 200, body = TokenResponse)))]
+pub async fn create_account() -> Json<TokenResponse> {
     let mut raw = [0u8; 32];
     thread_rng().fill_bytes(&mut raw);
-    let token = hex::encode(raw);
-    Json(json!({
-        "token": token,
-        "note": "Keep this secret. Send it as `Authorization: Bearer <token>`. It can't be recovered.",
-    }))
+    Json(TokenResponse {
+        token: hex::encode(raw),
+        note: "Keep this secret. Send it as `Authorization: Bearer <token>`. It can't be recovered.",
+    })
 }
 
+/// Account balance
+#[utoipa::path(get, path = "/v1/balance", tag = "account", security(("bearer" = [])),
+    responses(
+        (status = 200, body = Balance),
+        (status = 401, body = ErrorBody, description = "Missing or invalid token"),
+    ))]
 pub async fn get_balance(
     State(st): State<Arc<AppState>>,
     headers: HeaderMap,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<Balance>> {
     let id = account_id(&headers)?;
     let conn = st.db.conn();
     ensure_account(&conn, &id)?;
     let msat = balance(&conn, &id)?;
-    Ok(Json(
-        json!({ "balance_msat": msat, "balance_sat": msat / 1000 }),
-    ))
+    Ok(Json(Balance {
+        balance_msat: msat,
+        balance_sat: msat / 1000,
+    }))
 }
 
-#[derive(Deserialize)]
-pub struct ListQuery {
-    status: Option<String>,
-    limit: Option<u32>,
-    offset: Option<u32>,
-}
-
-fn invoice_row(r: &rusqlite::Row<'_>, owner: bool) -> rusqlite::Result<Value> {
-    let status: String = r.get("status")?;
+fn invoice_row(r: &rusqlite::Row<'_>, owner: bool) -> rusqlite::Result<Invoice> {
+    let stored: String = r.get("status")?;
     let expires: i64 = r.get("expires")?;
-    let status = if status == "pending" && expires <= now() {
-        "expired".into()
-    } else {
-        status
+    let status = match stored.as_str() {
+        "paid" => InvoiceStatus::Paid,
+        _ if expires <= now() => InvoiceStatus::Expired,
+        _ => InvoiceStatus::Pending,
     };
-    let mut v = json!({
-        "payment_hash": r.get::<_, String>("payment_hash")?,
-        "bolt11": r.get::<_, String>("bolt11")?,
-        "amount_msat": r.get::<_, i64>("amount_msat")?,
-        "memo": r.get::<_, String>("memo")?,
-        "status": status,
-        "created": r.get::<_, i64>("created")?,
-        "expires": expires,
-        "paid_at": r.get::<_, Option<i64>>("paid_at")?,
-    });
-    if owner && status == "paid" {
-        v["preimage"] = json!(r.get::<_, String>("preimage")?);
-    }
-    Ok(v)
+    let preimage = if owner && status == InvoiceStatus::Paid {
+        Some(r.get("preimage")?)
+    } else {
+        None
+    };
+    Ok(Invoice {
+        payment_hash: r.get("payment_hash")?,
+        bolt11: r.get("bolt11")?,
+        amount_msat: r.get("amount_msat")?,
+        memo: r.get("memo")?,
+        status,
+        created: r.get("created")?,
+        expires,
+        paid_at: r.get("paid_at")?,
+        preimage,
+    })
 }
 
+/// List your invoices
+///
+/// Newest first. Paid invoices include the preimage.
+#[utoipa::path(get, path = "/v1/invoices", tag = "invoices", security(("bearer" = [])),
+    params(InvoiceListQuery),
+    responses(
+        (status = 200, body = InvoiceList),
+        (status = 401, body = ErrorBody, description = "Missing or invalid token"),
+    ))]
 pub async fn list_invoices(
     State(st): State<Arc<AppState>>,
     headers: HeaderMap,
-    Query(q): Query<ListQuery>,
-) -> AppResult<Json<Value>> {
+    Query(q): Query<InvoiceListQuery>,
+) -> AppResult<Json<InvoiceList>> {
     let id = account_id(&headers)?;
     let limit = q.limit.unwrap_or(50).clamp(1, 500);
     let offset = q.offset.unwrap_or(0);
-    let t = now();
-    // status filter: pending (unexpired) | paid | expired | all
-    let filter = match q.status.as_deref().unwrap_or("all") {
-        "pending" => "AND status = 'pending' AND expires > ?2",
-        "paid" => "AND status = 'paid' AND ?2 = ?2",
-        "expired" => "AND status = 'pending' AND expires <= ?2",
-        "all" => "AND ?2 = ?2",
-        _ => {
-            return Err(ApiError::bad_request(
-                "status must be pending|paid|expired|all",
-            ));
-        }
+    let filter = match q.status.unwrap_or_default() {
+        InvoiceFilter::Pending => "AND status = 'pending' AND expires > ?2",
+        InvoiceFilter::Paid => "AND status = 'paid' AND ?2 = ?2",
+        InvoiceFilter::Expired => "AND status = 'pending' AND expires <= ?2",
+        InvoiceFilter::All => "AND ?2 = ?2",
     };
     let conn = st.db.conn();
     let mut stmt = conn.prepare(&format!(
         "SELECT * FROM ln_invoices WHERE account = ?1 {filter} ORDER BY created DESC LIMIT ?3 OFFSET ?4"
     ))?;
-    let list: Vec<Value> = stmt
-        .query_map(params![id, t, limit, offset], |r| invoice_row(r, true))?
+    let invoices = stmt
+        .query_map(params![id, now(), limit, offset], |r| invoice_row(r, true))?
         .collect::<Result<_, _>>()?;
-    Ok(Json(json!({ "invoices": list })))
+    Ok(Json(InvoiceList { invoices }))
 }
 
-/// Anyone can check an invoice by hash; the owner also gets the preimage.
+/// Check an invoice
+///
+/// Anyone can check status by payment hash. If the bearer token owns the invoice and it's paid,
+/// `preimage` is included.
+#[utoipa::path(get, path = "/v1/invoices/{payment_hash}", tag = "invoices",
+    security((), ("bearer" = [])),
+    params(("payment_hash" = String, Path, description = "64 hex chars")),
+    responses(
+        (status = 200, body = Invoice),
+        (status = 404, body = ErrorBody, description = "Unknown invoice"),
+    ))]
 pub async fn get_invoice(
     State(st): State<Arc<AppState>>,
     headers: HeaderMap,
-    Path(hash): Path<String>,
-) -> AppResult<Json<Value>> {
+    Path(payment_hash): Path<String>,
+) -> AppResult<Json<Invoice>> {
     let caller = account_id(&headers).ok();
     let conn = st.db.conn();
-    let v = conn
+    let inv = conn
         .query_row(
             "SELECT * FROM ln_invoices WHERE payment_hash = ?1",
-            [hash.to_lowercase()],
+            [payment_hash.to_lowercase()],
             |r| {
                 let owner = caller.as_deref() == Some(r.get::<_, String>("account")?.as_str());
                 invoice_row(r, owner)
@@ -168,14 +192,23 @@ pub async fn get_invoice(
         )
         .optional()?
         .ok_or_else(|| ApiError::not_found("Unknown invoice"))?;
-    Ok(Json(v))
+    Ok(Json(inv))
 }
 
+/// Ledger history
+///
+/// Every credit (+) and debit (−) on the account, newest first.
+#[utoipa::path(get, path = "/v1/payments", tag = "payments", security(("bearer" = [])),
+    params(PageQuery),
+    responses(
+        (status = 200, body = PaymentList),
+        (status = 401, body = ErrorBody, description = "Missing or invalid token"),
+    ))]
 pub async fn list_payments(
     State(st): State<Arc<AppState>>,
     headers: HeaderMap,
-    Query(q): Query<ListQuery>,
-) -> AppResult<Json<Value>> {
+    Query(q): Query<PageQuery>,
+) -> AppResult<Json<PaymentList>> {
     let id = account_id(&headers)?;
     let limit = q.limit.unwrap_or(50).clamp(1, 500);
     let offset = q.offset.unwrap_or(0);
@@ -184,35 +217,36 @@ pub async fn list_payments(
         "SELECT id, amount_msat, kind, memo, ref, ts FROM ln_payments WHERE account = ?1
          ORDER BY id DESC LIMIT ?2 OFFSET ?3",
     )?;
-    let list: Vec<Value> = stmt
+    let payments = stmt
         .query_map(params![id, limit, offset], |r| {
             let kind: String = r.get(2)?;
             let reference: Option<String> = r.get(4)?;
-            let (hash, txid) = match kind.as_str() {
-                "invoice" => (reference, None),
+            let kind = match kind.as_str() {
+                "invoice" => LedgerKind::Invoice,
+                "faucet" => LedgerKind::Faucet,
+                "deposit" => LedgerKind::Deposit,
+                "withdraw" => LedgerKind::Withdraw,
+                _ => LedgerKind::Refund,
+            };
+            let (payment_hash, txid) = match kind {
+                LedgerKind::Invoice => (reference, None),
                 _ => (None, reference),
             };
-            Ok(json!({
-                "id": r.get::<_, i64>(0)?,
-                "amount_msat": r.get::<_, i64>(1)?,
-                "kind": kind,
-                "memo": r.get::<_, String>(3)?,
-                "payment_hash": hash,
-                "txid": txid,
-                "ts": r.get::<_, i64>(5)?,
-            }))
+            Ok(LedgerEntry {
+                id: r.get(0)?,
+                amount_msat: r.get(1)?,
+                kind,
+                memo: r.get(3)?,
+                payment_hash,
+                txid,
+                ts: r.get(5)?,
+            })
         })?
         .collect::<Result<_, _>>()?;
-    Ok(Json(json!({ "payments": list })))
+    Ok(Json(PaymentList { payments }))
 }
 
 // ---- websocket ------------------------------------------------------------------
-
-#[derive(Deserialize)]
-pub struct WsQuery {
-    token: Option<String>,
-    payment_hash: Option<String>,
-}
 
 enum Sub {
     /// All events of one account (full detail).
@@ -221,6 +255,31 @@ enum Sub {
     Invoice(String),
 }
 
+/// Event stream (WebSocket)
+///
+/// Upgrade to a WebSocket. Events come from the ledger's internal stream right after each change
+/// commits.
+///
+/// * `?token=<token>` (or the `Authorization` header): every event on the account, with `preimage`
+///   and `balance_msat`.
+/// * `?payment_hash=<hash>`: one invoice, no auth, for checkout pages. The `hello` message includes
+///   the current `status`. If the invoice is already paid, `invoice.paid` follows immediately. The
+///   preimage and balance are never sent.
+///
+/// The first message is always `{"type":"hello",…}`. Send the text `ping` to get `{"type":"pong"}`;
+/// the server also sends a WebSocket ping every 30s. If you see `{"type":"lagged","missed":n}`,
+/// re-sync with `GET /v1/payments`.
+///
+/// ```text
+/// websocat "wss://api.regtest.600.wtf/v1/ws?token=$TOKEN"
+/// ```
+#[utoipa::path(get, path = "/v1/ws", tag = "stream", security((), ("bearer" = [])),
+    params(WsQuery),
+    responses(
+        (status = 101, body = Event, description = "Switching protocols; each message is an `Event`"),
+        (status = 400, body = ErrorBody, description = "Not a WebSocket request or invalid payment_hash"),
+        (status = 401, body = ErrorBody, description = "Neither token nor payment_hash given"),
+    ))]
 pub async fn ws(
     State(st): State<Arc<AppState>>,
     headers: HeaderMap,

@@ -5,26 +5,41 @@
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
+use utoipa::ToSchema;
 
-#[derive(Clone, Debug, Serialize)]
+/// A ledger event pushed over `/v1/ws`. Streams also send control messages:
+/// `hello` (first message; includes `balance_msat` or, for invoice streams, `status`),
+/// `lagged` (`missed`: n), `pong` and `error` (`detail`).
+#[derive(Clone, Debug, Serialize, ToSchema)]
+#[schema(example = json!({
+    "type": "invoice.paid",
+    "payment_hash": "c84d8de37681e1238f78aed75aafb5fb461917b4df51169a7e61a6cb64add018",
+    "amount_msat": 2100000, "fee_msat": 0, "memo": "coffee",
+    "preimage": "bc25700a68efa197e90ae703cf1e7c38a62d980c613751fb8f48230cd186f179",
+    "balance_msat": 102100000, "ts": 1766050042
+}))]
 pub struct Event {
     /// Owning account (sha256 of token); never serialized.
     #[serde(skip)]
     pub account: String,
-    /// invoice.paid | payment.settled | deposit.confirmed | faucet.credited | withdrawal.sent | withdrawal.refunded
+    /// `invoice.paid` | `payment.settled` | `faucet.credited` | `deposit.confirmed` |
+    /// `withdrawal.sent` | `withdrawal.refunded`
     #[serde(rename = "type")]
+    #[schema(value_type = String, example = "invoice.paid")]
     pub kind: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub payment_hash: Option<String>,
-    /// Signed from the account's point of view: + credit, - debit.
+    /// Signed from the account's point of view: + credit, − debit (absolute on payment_hash streams).
     pub amount_msat: i64,
     pub fee_msat: i64,
     pub memo: String,
+    /// Account streams only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preimage: Option<String>,
+    /// Deposit and withdrawal events.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub txid: Option<String>,
-    /// Account balance right after this event.
+    /// Account balance right after this event (account streams only).
     pub balance_msat: i64,
     pub ts: i64,
 }

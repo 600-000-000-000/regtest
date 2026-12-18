@@ -20,7 +20,6 @@ use lightning_invoice::{
     Bolt11Invoice, Bolt11InvoiceDescriptionRef, Currency, InvoiceBuilder, PaymentSecret,
 };
 use rusqlite::{OptionalExtension, params};
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::db::{Db, now};
@@ -28,6 +27,10 @@ use crate::error::{ApiError, AppResult};
 use crate::events::{Bus, Event};
 use crate::explorer::validate_address;
 use crate::rpc::{btc_str, sats};
+use crate::schema::{
+    Bolt11Req, Decoded, DepositAddress, ErrorBody, FaucetCredit, Invoice, InvoiceReq,
+    InvoiceStatus, NodeInfo, PaymentResult, TxidResponse, WithdrawReq,
+};
 use crate::{AppState, client_ip};
 
 pub const INVOICE_EXPIRY: u64 = 3600;
@@ -141,8 +144,17 @@ pub fn balance(conn: &rusqlite::Connection, account: &str) -> rusqlite::Result<i
         .unwrap_or(0))
 }
 
-pub async fn node_info(State(st): State<Arc<AppState>>) -> Json<Value> {
-    Json(json!({ "pubkey": st.node.pubkey.to_string(), "alias": NODE_ALIAS, "network": "regtest" }))
+/// Node info
+///
+/// Only invoices signed by this node's pubkey are routable.
+#[utoipa::path(get, path = "/v1/node", tag = "account", security(()),
+    responses((status = 200, body = NodeInfo)))]
+pub async fn node_info(State(st): State<Arc<AppState>>) -> Json<NodeInfo> {
+    Json(NodeInfo {
+        pubkey: st.node.pubkey.to_string(),
+        alias: NODE_ALIAS,
+        network: "regtest",
+    })
 }
 
 pub async fn wallet(State(st): State<Arc<AppState>>, headers: HeaderMap) -> AppResult<Json<Value>> {
@@ -187,20 +199,19 @@ pub async fn wallet(State(st): State<Arc<AppState>>, headers: HeaderMap) -> AppR
     })))
 }
 
-#[derive(Deserialize)]
-pub struct InvoiceReq {
-    amount_sat: u64,
-    #[serde(default)]
-    memo: String,
-    /// seconds, default 3600, max 7 days
-    expiry: Option<u64>,
-}
-
+/// Create an invoice
+#[utoipa::path(post, path = "/v1/invoices", tag = "invoices", security(("bearer" = [])),
+    request_body = InvoiceReq,
+    responses(
+        (status = 200, body = Invoice),
+        (status = 400, body = ErrorBody, description = "Invalid amount or expiry"),
+        (status = 401, body = ErrorBody, description = "Missing or invalid token"),
+    ))]
 pub async fn create_invoice(
     State(st): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(req): Json<InvoiceReq>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<Invoice>> {
     let id = account_id(&headers)?;
     if req.amount_sat == 0 || req.amount_sat > MAX_INVOICE_SAT {
         return Err(ApiError::bad_request(format!(
@@ -240,15 +251,17 @@ pub async fn create_invoice(
             created + expiry as i64
         ],
     )?;
-    Ok(Json(json!({
-        "bolt11": bolt11,
-        "payment_hash": hash.to_string(),
-        "amount_msat": amount_msat,
-        "memo": memo,
-        "status": "pending",
-        "created": created,
-        "expires": created + expiry as i64,
-    })))
+    Ok(Json(Invoice {
+        payment_hash: hash.to_string(),
+        bolt11,
+        amount_msat: amount_msat as i64,
+        memo,
+        status: InvoiceStatus::Pending,
+        created,
+        expires: created + expiry as i64,
+        paid_at: None,
+        preimage: None,
+    }))
 }
 
 pub async fn invoice_status(
@@ -275,12 +288,6 @@ pub async fn invoice_status(
     ))
 }
 
-#[derive(Deserialize)]
-pub struct Bolt11Req {
-    bolt11: String,
-    amount_sat: Option<u64>,
-}
-
 pub fn parse_invoice(s: &str) -> AppResult<Bolt11Invoice> {
     let s = s.trim();
     let s = s
@@ -290,33 +297,51 @@ pub fn parse_invoice(s: &str) -> AppResult<Bolt11Invoice> {
     Bolt11Invoice::from_str(s).map_err(|e| ApiError::bad_request(format!("Invalid invoice: {e}")))
 }
 
+/// Decode a BOLT11 invoice
+#[utoipa::path(post, path = "/v1/invoices/decode", tag = "invoices", security(()),
+    request_body = Bolt11Req,
+    responses(
+        (status = 200, body = Decoded),
+        (status = 400, body = ErrorBody, description = "Not a valid BOLT11 invoice"),
+    ))]
 pub async fn decode(
     State(st): State<Arc<AppState>>,
     Json(req): Json<Bolt11Req>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<Decoded>> {
     let inv = parse_invoice(&req.bolt11)?;
     let payee = inv.get_payee_pub_key();
     let memo = match inv.description() {
         Bolt11InvoiceDescriptionRef::Direct(d) => d.to_string(),
         Bolt11InvoiceDescriptionRef::Hash(h) => format!("hash:{}", h.0),
     };
-    Ok(Json(json!({
-        "network": format!("{:?}", inv.currency()),
-        "amount_msat": inv.amount_milli_satoshis(),
-        "memo": memo,
-        "payment_hash": inv.payment_hash().to_string(),
-        "payee": payee.to_string(),
-        "routable": payee == st.node.pubkey && inv.currency() == Currency::Regtest,
-        "expired": inv.is_expired(),
-        "expires_in": inv.duration_until_expiry().as_secs(),
-    })))
+    Ok(Json(Decoded {
+        network: format!("{:?}", inv.currency()),
+        amount_msat: inv.amount_milli_satoshis(),
+        memo,
+        payment_hash: inv.payment_hash().to_string(),
+        payee: payee.to_string(),
+        routable: payee == st.node.pubkey && inv.currency() == Currency::Regtest,
+        expired: inv.is_expired(),
+        expires_in: inv.duration_until_expiry().as_secs(),
+    }))
 }
 
+/// Pay an invoice
+///
+/// Settles instantly or fails, so nothing stays in flight. Fees are always 0. Only invoices issued by
+/// this node (see `GET /v1/node`) are routable.
+#[utoipa::path(post, path = "/v1/payments", tag = "payments", security(("bearer" = [])),
+    request_body = Bolt11Req,
+    responses(
+        (status = 200, body = PaymentResult),
+        (status = 400, body = ErrorBody, description = "Insufficient balance, already paid, expired, own invoice, or no route"),
+        (status = 401, body = ErrorBody, description = "Missing or invalid token"),
+    ))]
 pub async fn pay(
     State(st): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(req): Json<Bolt11Req>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<PaymentResult>> {
     let payer = account_id(&headers)?;
     let inv = parse_invoice(&req.bolt11)?;
     if inv.currency() != Currency::Regtest {
@@ -391,20 +416,29 @@ pub async fn pay(
         .hash(&hash)
         .preimage(&preimage),
     );
-    Ok(Json(json!({
-        "status": "paid",
-        "payment_hash": hash,
-        "preimage": preimage,
-        "amount_msat": amount_msat,
-        "fee_msat": 0,
-    })))
+    Ok(Json(PaymentResult {
+        status: "paid",
+        payment_hash: hash,
+        preimage,
+        amount_msat,
+        fee_msat: 0,
+    }))
 }
 
+/// Get free sats
+///
+/// Credits 100,000 sats (configurable). Allowed once per 10 minutes per IP and per account.
+#[utoipa::path(post, path = "/v1/faucet", tag = "account", security(("bearer" = [])),
+    responses(
+        (status = 200, body = FaucetCredit),
+        (status = 401, body = ErrorBody, description = "Missing or invalid token"),
+        (status = 429, body = ErrorBody, description = "Cooldown active"),
+    ))]
 pub async fn faucet(
     State(st): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
     headers: HeaderMap,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<FaucetCredit>> {
     let id = account_id(&headers)?;
     let ip = client_ip(&headers, peer);
     let amount = st.cfg.ln_faucet_sat;
@@ -438,21 +472,24 @@ pub async fn faucet(
         "Faucet drip ⚡",
         bal,
     ));
-    Ok(Json(json!({ "amount_sat": amount })))
+    Ok(Json(FaucetCredit { amount_sat: amount }))
 }
 
-#[derive(Deserialize)]
-pub struct WithdrawReq {
-    address: String,
-    amount_sat: u64,
-}
-
-/// "Swap out": debit the LN balance and send on-chain from the faucet wallet.
+/// Swap out (Lightning → on-chain)
+///
+/// Debits the balance and sends on-chain from the faucet wallet. Refunded automatically if the send fails.
+#[utoipa::path(post, path = "/v1/withdraw", tag = "on-chain", security(("bearer" = [])),
+    request_body = WithdrawReq,
+    responses(
+        (status = 200, body = TxidResponse),
+        (status = 400, body = ErrorBody, description = "Invalid address/amount or insufficient balance"),
+        (status = 401, body = ErrorBody, description = "Missing or invalid token"),
+    ))]
 pub async fn withdraw(
     State(st): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(req): Json<WithdrawReq>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<TxidResponse>> {
     let id = account_id(&headers)?;
     if req.amount_sat < 1000 || req.amount_sat > MAX_INVOICE_SAT {
         return Err(ApiError::bad_request(
@@ -489,7 +526,7 @@ pub async fn withdraw(
             )?;
             st.events
                 .publish(Event::new(&id, "withdrawal.sent", -msat, &memo, bal_after).txid(&txid));
-            Ok(Json(json!({ "txid": txid })))
+            Ok(Json(TxidResponse { txid }))
         }
         Err(e) => {
             let mut conn = st.db.conn();
@@ -510,12 +547,19 @@ pub async fn withdraw(
     }
 }
 
-/// "Swap in": a faucet-wallet address labelled for this account. Confirmed
-/// payments to it are credited by [`deposit_watcher`].
+/// Swap in (on-chain → Lightning)
+///
+/// Returns a deposit address. Coins sent to it are credited after 1 confirmation (a block every 10
+/// minutes), and a `deposit.confirmed` event is pushed.
+#[utoipa::path(post, path = "/v1/deposit", tag = "on-chain", security(("bearer" = [])),
+    responses(
+        (status = 200, body = DepositAddress),
+        (status = 401, body = ErrorBody, description = "Missing or invalid token"),
+    ))]
 pub async fn deposit_address(
     State(st): State<Arc<AppState>>,
     headers: HeaderMap,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<DepositAddress>> {
     let id = account_id(&headers)?;
     let existing: Option<String> = {
         let conn = st.db.conn();
@@ -544,7 +588,10 @@ pub async fn deposit_address(
             a
         }
     };
-    Ok(Json(json!({ "address": address, "min_conf": 1 })))
+    Ok(Json(DepositAddress {
+        address,
+        min_conf: 1,
+    }))
 }
 
 /// Poll the faucet wallet for confirmed receives to deposit addresses.

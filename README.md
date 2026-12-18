@@ -48,7 +48,10 @@ Docs on the api host:
 
 - `/`: overview page (`backend/src/api_docs.html`)
 - `/docs`: Swagger UI with try-it-out (click **Authorize** and paste a token)
-- `/openapi.yaml`: OpenAPI 3.0 spec (`backend/src/openapi.yaml`, compiled into the binary). Keep it in sync when you change `/v1`.
+- `/openapi.json`: OpenAPI 3.1 spec, generated with [utoipa](https://github.com/juhaku/utoipa) from the `#[utoipa::path]`
+  annotations on the handlers and the `ToSchema` types in `backend/src/schema.rs`. The handlers' doc comments become the
+  summaries and descriptions. When you add a `/v1` route, annotate it and list it in `ApiDoc` (`schema.rs`).
+  `schema::tests::spec_covers_v1` fails if one is missing.
 
 ```sh
 T=$(curl -s -X POST https://api.regtest.600.wtf/v1/accounts | jq -r .token)
