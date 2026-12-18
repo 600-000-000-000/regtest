@@ -17,7 +17,7 @@ run:
 		-e BITCOIND_URL=$${BITCOIND_URL:-http://host.docker.internal:18443} \
 		-e BITCOIND_USER=$${BITCOIND_USER:-regtest} \
 		-e BITCOIND_PASS=$${BITCOIND_PASS:-regtest} \
-		-e ELECTRUM_WS=$${ELECTRUM_WS:-wss://electrs.regtest.600.wtf} \
+		-e ELECTRUM_WS=$${ELECTRUM_WS:-wss://electrum.regtest.600.wtf} \
 		--add-host=host.docker.internal:host-gateway \
 		$(IMAGE_NAME)
 
