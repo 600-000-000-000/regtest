@@ -11,6 +11,7 @@ Free regtest sats for the [600.wtf](https://600.wtf) community: a faucet, a smal
 | **Faucet** (`/faucet`) | free on-chain coins (0.1 BTC) and Lightning sats (100k), one claim per IP/address every 10 min | faucet wallet in bitcoind |
 | **Wallet** (`/wallet`) | browser BIP84 wallet (12 words in localStorage, keys never leave the browser): receive, send with fee slider, history | Fulcrum over WebSocket |
 | **Lightning tab** | simulated custodial LN: real signed `lnbcrt…` BOLT11 invoices, pay other users' invoices, swap in/out to on-chain | backend ledger (SQLite) |
+| **API** (`api.regtest.600.wtf`) | create / pay / check invoices + a WebSocket for paid invoices and settled payments; docs at `/` | same ledger + internal event stream |
 
 ### Simulated Lightning
 
@@ -25,13 +26,49 @@ token), so restoring the 12 words restores the Lightning balance as well. The se
 ## Architecture
 
 ```
-                     regtest.600.wtf                      electrs.regtest.600.wtf (wss)
-browser ──────────────► regtest-app (axum + SolidJS) ─┐    ┌──── browser wallet / explorer address pages
-                         │  sqlite: faucet + LN ledger │    │
-                         └──────── RPC ──────────────► bitcoind (regtest, txindex) ◄── Fulcrum :50001 tcp / :50003 ws
-                                                       ▲
-                          CronJob */10: generatetoaddress 1 → faucet wallet
+ regtest.600.wtf ─────┐                                     electrum.regtest.600.wtf (wss)
+ api.regtest.600.wtf ─┴─► regtest-app (one pod)                  │  browser wallet, explorer
+                           ├─ /api/*  website backend             │  address pages, desktop wallets
+                           ├─ /v1/*   public LN API ─┐            ▼
+                           ├─ /v1/ws  ◄── event bus ◄┘ ledger   Fulcrum :50001 tcp / :50003 ws
+                           ├─ sqlite: faucet + LN ledger            │
+                           └─ RPC ──────────────────► bitcoind (regtest, txindex) ◄┘
+                                                         ▲
+                              CronJob */10: generatetoaddress 1 → faucet wallet
 ```
+
+The website and the API are served by the same process. Every ledger change publishes to an in-process event bus (a
+tokio broadcast channel) once its DB transaction commits. `/v1/ws` streams from that bus, and the web wallet's Lightning
+tab uses the same socket. Nothing polls. Keeping one process (`replicas: 1`) is what lets the SQLite ledger and the
+stream stay consistent.
+
+## Lightning API (api.regtest.600.wtf)
+
+Full docs are served at `https://api.regtest.600.wtf/` (source: `backend/src/api_docs.html`).
+
+```sh
+T=$(curl -s -X POST https://api.regtest.600.wtf/v1/accounts | jq -r .token)
+curl -s -X POST https://api.regtest.600.wtf/v1/faucet -H "Authorization: Bearer $T"
+curl -s -X POST https://api.regtest.600.wtf/v1/invoices -H "Authorization: Bearer $T" \
+  -H 'content-type: application/json' -d '{"amount_sat":2100,"memo":"coffee"}'
+websocat "wss://api.regtest.600.wtf/v1/ws?token=$T"     # invoice.paid / payment.settled / …
+```
+
+| | |
+|---|---|
+| `POST /v1/accounts` | new random token |
+| `POST /v1/invoices` `{amount_sat, memo?, expiry?}` | create (auth) |
+| `GET /v1/invoices/{hash}` | status; the owner also gets the preimage |
+| `GET /v1/invoices?status=pending\|paid\|expired\|all` | list (auth) |
+| `POST /v1/invoices/decode` `{bolt11}` | decode |
+| `POST /v1/payments` `{bolt11}` | pay; settles instantly (auth) |
+| `GET /v1/payments` | ledger history (auth) |
+| `GET /v1/balance`, `POST /v1/faucet`, `/v1/withdraw`, `/v1/deposit`, `GET /v1/node` | |
+| `WS /v1/ws?token=` | all account events, including preimage and balance |
+| `WS /v1/ws?payment_hash=` | one invoice, no auth, no preimage (for checkout pages) |
+
+CORS is open. Tokens work in both directions with the web wallet: API invoices can be paid from the web wallet and vice
+versa.
 
 ## Deploy (k3s)
 
@@ -53,10 +90,11 @@ Notes:
 - **Regtest halves the subsidy every 150 blocks**, which is about once a day at one block per 10 minutes. Nearly all the
   faucet's coins come from the first few hundred blocks (≈15,000 BTC). That covers well over 100k faucet claims, so the
   miner mainly exists to confirm transactions.
-- `electrs.regtest.600.wtf` currently answers with Traefik's default cert and a 404, because no route matches yet. The
+- `electrum.regtest.600.wtf` currently answers with Traefik's default cert and a 404, because no route matches yet. The
   `fulcrum-ws` Ingress fixes that. Desktop wallets need raw TCP; see the commented `IngressRouteTCP` in
   `deploy/fulcrum.yaml`.
 - The app uses SQLite on a RWO volume, so keep `replicas: 1`.
+- The readiness probe hits `/v1/node`, not `/healthz`, so the Lightning API keeps serving while bitcoind restarts.
 
 ## Configuration (env)
 
@@ -65,7 +103,7 @@ Notes:
 | `BITCOIND_URL` | `http://127.0.0.1:18443` | |
 | `BITCOIND_USER` / `BITCOIND_PASS` | `regtest` / `regtest` | |
 | `FAUCET_WALLET` | `faucet` | created and loaded at startup |
-| `ELECTRUM_WS` | `wss://electrs.regtest.600.wtf` | handed to the browser |
+| `ELECTRUM_WS` | `wss://electrum.regtest.600.wtf` | handed to the browser |
 | `FAUCET_SAT` | `10000000` | on-chain amount per claim |
 | `LN_FAUCET_SAT` | `100000` | LN amount per claim |
 | `FAUCET_COOLDOWN_SECS` | `600` | per IP and per address/account |
@@ -93,7 +131,7 @@ make test     # cargo fmt/clippy/test + frontend typecheck/build
 make build    # docker image
 ```
 
-## API
+## Website API (internal)
 
 `GET /api/config`, `/api/info`, `/api/blocks?start=&limit=`, `/api/block/{height|hash}`, `/api/tx/{txid}`,
 `/api/mempool`, `/api/search/{q}`, `POST /api/faucet {address}`.

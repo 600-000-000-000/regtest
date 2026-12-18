@@ -283,24 +283,39 @@ function Lightning(props: { onSwapIn: (address: string) => void }) {
   // swap
   const [swapAmount, setSwapAmount] = createSignal('10000')
 
-  const poll = setInterval(async () => {
-    const inv = invoice()
-    if (inv && !paid()) {
+  // Live updates from the backend's event stream (same as api.regtest.600.wtf/v1/ws).
+  const [live, setLive] = createSignal(false)
+  let socket: WebSocket | null = null
+  let retry: ReturnType<typeof setTimeout> | undefined
+  let closed = false
+  const connect = () => {
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws'
+    socket = new WebSocket(`${proto}://${location.host}/v1/ws?token=${token()}`)
+    socket.onopen = () => setLive(true)
+    socket.onmessage = (m) => {
+      let e: { type: string; payment_hash?: string }
       try {
-        const s = await api.ln.status(inv.payment_hash)
-        if (s.status === 'paid') {
-          setPaid(true)
-          refetch()
-        }
+        e = JSON.parse(m.data)
       } catch {
-        /* ignore */
+        return
       }
+      if (e.type === 'hello') return
+      if (e.type === 'invoice.paid' && e.payment_hash === invoice()?.payment_hash) setPaid(true)
+      refetch()
     }
-  }, 2000)
-  const slow = setInterval(() => refetch(), 15_000)
+    socket.onclose = () => {
+      setLive(false)
+      if (!closed) retry = setTimeout(connect, 3000)
+    }
+  }
+  connect()
+  // slow fallback in case the socket is blocked somewhere
+  const slow = setInterval(() => !live() && refetch(), 30_000)
   onCleanup(() => {
-    clearInterval(poll)
+    closed = true
+    clearTimeout(retry)
     clearInterval(slow)
+    socket?.close()
   })
   createEffect(on(() => info()?.height, () => refetch(), { defer: true }))
 
@@ -377,7 +392,10 @@ function Lightning(props: { onSwapIn: (address: string) => void }) {
         <span class="value">
           {data() ? fmtSats(Math.floor(data()!.balance_msat / 1000)) : '…'} <small>sats</small>
         </span>
-        <span class="sub dim">simulated node · {config()?.ln_alias}</span>
+        <span class="sub dim">
+          simulated node · {config()?.ln_alias} · <span classList={{ live: live() }}>{live() ? '● live' : '○ offline'}</span> ·{' '}
+          <a href="https://api.regtest.600.wtf/">API</a>
+        </span>
       </section>
 
       <div class="actions">

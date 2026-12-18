@@ -1,5 +1,5 @@
 # Fulcrum: Electrum server. TCP 50001 for desktop wallets, WebSocket 50003 for
-# the browser wallet (exposed as wss://electrs.regtest.600.wtf via Traefik).
+# the browser wallet (exposed as wss://electrum.regtest.600.wtf via Traefik).
 apiVersion: v1
 kind: Service
 metadata:
@@ -82,10 +82,10 @@ metadata:
 spec:
   ingressClassName: traefik
   tls:
-    - hosts: [electrs.regtest.600.wtf]
-      secretName: electrs-regtest-tls
+    - hosts: [electrum.regtest.600.wtf]
+      secretName: electrum-regtest-tls
   rules:
-    - host: electrs.regtest.600.wtf
+    - host: electrum.regtest.600.wtf
       http:
         paths:
           - path: /

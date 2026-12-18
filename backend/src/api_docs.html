@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>api.regtest.600.wtf</title>
+<link href="https://fonts.googleapis.com/css2?family=Anton&family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;600&display=swap" rel="stylesheet" />
+<style>
+  :root { --o:#f7931a; --bg:#121110; --bg2:#1b1a18; --line:#2f2c28; --t:#f1ece4; --d:#9a9389; color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--t); font:15px/1.6 'IBM Plex Sans',system-ui,sans-serif; }
+  .banner { background:var(--o); color:#111; font:600 11px/1 'IBM Plex Mono',monospace; letter-spacing:.18em; text-transform:uppercase; text-align:center; padding:6px 16px; }
+  main { max-width:860px; margin:0 auto; padding:28px 16px 60px; }
+  h1 { font:400 clamp(32px,6vw,48px)/1.1 Anton,Impact,sans-serif; margin:0 0 6px; }
+  h1 span, a { color:var(--o); }
+  h2 { font:400 22px Anton,Impact,sans-serif; letter-spacing:.03em; text-transform:uppercase; margin:36px 0 10px; border-bottom:1px solid var(--line); padding-bottom:6px; }
+  h3 { font:600 15px 'IBM Plex Mono',monospace; margin:22px 0 6px; }
+  h3 .m { color:#111; background:var(--o); padding:1px 7px; border-radius:4px; margin-right:8px; font-size:12px; }
+  h3 .a { color:var(--d); font-weight:400; font-size:12px; margin-left:8px; }
+  p { margin:6px 0; color:#d8d1c7; }
+  code { font:13px 'IBM Plex Mono',monospace; background:var(--bg2); padding:1px 5px; border-radius:4px; }
+  pre { background:var(--bg2); border:1px solid var(--line); border-radius:8px; padding:12px 14px; overflow-x:auto; font:13px/1.5 'IBM Plex Mono',monospace; margin:8px 0; }
+  table { border-collapse:collapse; width:100%; font-size:14px; }
+  td { border-bottom:1px solid var(--line); padding:6px 8px; vertical-align:top; }
+  td:first-child { font-family:'IBM Plex Mono',monospace; white-space:nowrap; color:var(--o); }
+  .dim { color:var(--d); }
+</style>
+</head>
+<body>
+<div class="banner">regtest · simulated lightning · sats are worthless</div>
+<main>
+<h1>api<span>.regtest.600.wtf</span></h1>
+<p class="dim">Create, pay and check <code>lnbcrt</code> invoices on the 600.wtf regtest Lightning simulator, and get a WebSocket push when they settle. It shares the ledger with the <a href="https://regtest.600.wtf/wallet">web wallet</a>, so invoices are payable across both.</p>
+
+<h2>Auth</h2>
+<p>A token is 32 random bytes as hex. Send it as <code>Authorization: Bearer &lt;token&gt;</code>. Grab one:</p>
+<pre>curl -X POST https://api.regtest.600.wtf/v1/accounts
+# {"token":"9f2c…"}
+export T=9f2c…</pre>
+<p>Fund it with <code>POST /v1/faucet</code> or by paying it an invoice from the web wallet. The web wallet's own account comes from its seed, so you can't log into it with an API token.</p>
+
+<h2>Invoices</h2>
+<h3><span class="m">POST</span>/v1/invoices<span class="a">auth</span></h3>
+<pre>curl -X POST https://api.regtest.600.wtf/v1/invoices -H "Authorization: Bearer $T" \
+  -H 'content-type: application/json' -d '{"amount_sat":2100,"memo":"coffee","expiry":3600}'</pre>
+<pre>{"bolt11":"lnbcrt21u1p…","payment_hash":"ab12…","amount_msat":2100000,"memo":"coffee",
+ "status":"pending","created":1766050000,"expires":1766053600}</pre>
+<p><code>amount_sat</code> 1 – 100,000,000, <code>memo</code> ≤ 200 chars, <code>expiry</code> 60 s – 7 days (default 3600).</p>
+
+<h3><span class="m">GET</span>/v1/invoices/{payment_hash}<span class="a">public · owner sees preimage</span></h3>
+<pre>{"payment_hash":"ab12…","bolt11":"…","amount_msat":2100000,"memo":"coffee",
+ "status":"paid","created":…,"expires":…,"paid_at":1766050042,"preimage":"…"}</pre>
+<p><code>status</code>: <code>pending</code> | <code>paid</code> | <code>expired</code>.</p>
+
+<h3><span class="m">GET</span>/v1/invoices?status=pending|paid|expired|all&amp;limit=50&amp;offset=0<span class="a">auth</span></h3>
+
+<h3><span class="m">POST</span>/v1/invoices/decode</h3>
+<pre>{"bolt11":"lnbcrt…"}  →  {"amount_msat":…,"memo":…,"payment_hash":…,"payee":…,"routable":true,"expired":false,"expires_in":3542}</pre>
+
+<h2>Payments</h2>
+<h3><span class="m">POST</span>/v1/payments<span class="a">auth</span></h3>
+<pre>curl -X POST https://api.regtest.600.wtf/v1/payments -H "Authorization: Bearer $T" \
+  -H 'content-type: application/json' -d '{"bolt11":"lnbcrt…"}'
+# {"status":"paid","payment_hash":"…","preimage":"…","amount_msat":2100000,"fee_msat":0}</pre>
+<p>Payments settle instantly or fail; nothing stays in flight. Only invoices from this node (see <code>/v1/node</code>) are routable.</p>
+
+<h3><span class="m">GET</span>/v1/payments?limit=50&amp;offset=0<span class="a">auth</span></h3>
+<p>The ledger: every credit and debit, with <code>kind</code> = <code>invoice</code> | <code>faucet</code> | <code>deposit</code> | <code>withdraw</code> | <code>refund</code>.</p>
+
+<h2>Account</h2>
+<table>
+<tr><td>GET /v1/balance</td><td>auth · <code>{"balance_msat","balance_sat"}</code></td></tr>
+<tr><td>POST /v1/faucet</td><td>auth · +100k sats, once per 10 min per IP/account</td></tr>
+<tr><td>POST /v1/withdraw</td><td>auth · <code>{"address":"bcrt1…","amount_sat":…}</code>, sent on-chain from the faucet wallet → <code>{"txid"}</code></td></tr>
+<tr><td>POST /v1/deposit</td><td>auth · an on-chain address; credited after 1 confirmation (blocks every 10 min)</td></tr>
+<tr><td>GET /v1/node</td><td>node pubkey and alias</td></tr>
+</table>
+
+<h2>WebSocket</h2>
+<p>The WebSocket pushes events as they happen. It reads from the same internal event stream the ledger writes to, so nothing is polled.</p>
+<h3><span class="m">WS</span>/v1/ws?token=&lt;token&gt;<span class="a">every event on your account</span></h3>
+<pre>websocat "wss://api.regtest.600.wtf/v1/ws?token=$T"
+{"type":"hello","subscription":"account","balance_msat":100000000}
+{"type":"invoice.paid","payment_hash":"ab12…","amount_msat":2100000,"fee_msat":0,"memo":"coffee","preimage":"…","balance_msat":102100000,"ts":1766050042}
+{"type":"payment.settled","payment_hash":"cd34…","amount_msat":-500000,"fee_msat":0,"memo":"beer","preimage":"…","balance_msat":101600000,"ts":…}</pre>
+<table>
+<tr><td>invoice.paid</td><td>one of your invoices got paid (amount &gt; 0)</td></tr>
+<tr><td>payment.settled</td><td>an outgoing payment completed (amount &lt; 0)</td></tr>
+<tr><td>faucet.credited</td><td>faucet drip</td></tr>
+<tr><td>deposit.confirmed</td><td>on-chain deposit credited (<code>txid</code>)</td></tr>
+<tr><td>withdrawal.sent / withdrawal.refunded</td><td>on-chain withdrawal broadcast (<code>txid</code>), or failed and refunded</td></tr>
+<tr><td>lagged</td><td>you fell behind and missed <code>missed</code> events; re-sync via <code>GET /v1/payments</code></td></tr>
+</table>
+<p>Non-browser clients can send the <code>Authorization</code> header instead of <code>?token=</code>. Send the text <code>ping</code> to get a <code>pong</code>; the server also pings every 30 s.</p>
+
+<h3><span class="m">WS</span>/v1/ws?payment_hash=&lt;hash&gt;<span class="a">no auth · one invoice</span></h3>
+<p>Watches a single invoice, for checkout pages. The hello message includes the current <code>status</code>. If the invoice is already paid, <code>invoice.paid</code> follows right away. The preimage and balance are left out.</p>
+<pre>const ws = new WebSocket(`wss://api.regtest.600.wtf/v1/ws?payment_hash=${hash}`)
+ws.onmessage = (m) => { const e = JSON.parse(m.data); if (e.type === 'invoice.paid') showThanks() }</pre>
+
+<h2>Errors</h2>
+<p>Non-2xx responses look like <code>{"detail":"Insufficient balance"}</code>. CORS is open to every origin.</p>
+
+<p class="dim" style="margin-top:40px">Chain: <a href="https://regtest.600.wtf">regtest.600.wtf</a> explorer + faucet · Electrum: <code>wss://electrum.regtest.600.wtf</code></p>
+</main>
+</body>
+</html>

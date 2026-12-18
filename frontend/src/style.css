@@ -286,6 +286,7 @@ button.danger-btn { background: var(--red); color: #111; }
 .balance .value small { font-size: 0.4em; color: var(--orange); }
 .balance .sub { color: var(--dim); font-size: 14px; }
 .balance.ln .value small { color: var(--yellow); }
+.balance .live { color: var(--green); }
 
 .receive { display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; }
 .receive .invoice { max-height: 80px; overflow: auto; color: var(--dim); }

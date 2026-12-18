@@ -1,5 +1,7 @@
+mod api;
 mod db;
 mod error;
+mod events;
 mod explorer;
 mod faucet;
 mod ln;
@@ -15,6 +17,7 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use serde_json::{Value, json};
+use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 
@@ -35,6 +38,7 @@ pub struct AppState {
     pub db: Db,
     pub node: ln::Node,
     pub cfg: Config,
+    pub events: events::Bus,
 }
 
 fn env(key: &str, default: &str) -> String {
@@ -143,22 +147,31 @@ async fn main() {
         ln_faucet_sat: env_num("LN_FAUCET_SAT", 100_000),
         faucet_cooldown: env_num("FAUCET_COOLDOWN_SECS", 600),
         faucet_hourly_limit: env_num("FAUCET_HOURLY_LIMIT", 300),
-        electrum_ws: env("ELECTRUM_WS", "wss://electrs.regtest.600.wtf"),
+        electrum_ws: env("ELECTRUM_WS", "wss://electrum.regtest.600.wtf"),
         block_interval: env_num("BLOCK_INTERVAL_SECS", 600),
     };
     let bootstrap_mine = env("BOOTSTRAP_MINE", "true") == "true";
     let static_dir = PathBuf::from(env("STATIC_DIR", "/app/static"));
     let port: u16 = env_num("PORT", 8000);
 
-    // bitcoind may still be starting; retry until the wallet is ready.
-    let mut delay = 1;
-    while let Err(e) = bootstrap(&rpc, bootstrap_mine).await {
-        tracing::warn!("bootstrap failed ({e}), retrying in {delay}s");
-        tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
-        delay = (delay * 2).min(30);
-    }
-
-    let state = Arc::new(AppState { rpc, db, node, cfg });
+    let state = Arc::new(AppState {
+        rpc,
+        db,
+        node,
+        cfg,
+        events: events::Bus::new(),
+    });
+    // bitcoind may still be starting; retry in the background so the
+    // Lightning API stays up regardless.
+    let boot_rpc = state.rpc.clone();
+    tokio::spawn(async move {
+        let mut delay = 1;
+        while let Err(e) = bootstrap(&boot_rpc, bootstrap_mine).await {
+            tracing::warn!("bootstrap failed ({e}), retrying in {delay}s");
+            tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+            delay = (delay * 2).min(30);
+        }
+    });
     tokio::spawn(ln::deposit_watcher(state.clone()));
 
     let api = Router::new()
@@ -180,11 +193,38 @@ async fn main() {
         .route("/ln/withdraw", post(ln::withdraw))
         .route("/ln/deposit", post(ln::deposit_address));
 
+    // Public Lightning API: api.regtest.600.wtf/v1 (also reachable on the main host).
+    let v1 = Router::new()
+        .route("/accounts", post(api::create_account))
+        .route("/node", get(ln::node_info))
+        .route("/balance", get(api::get_balance))
+        .route(
+            "/invoices",
+            post(ln::create_invoice).get(api::list_invoices),
+        )
+        .route("/invoices/decode", post(ln::decode))
+        .route("/invoices/{hash}", get(api::get_invoice))
+        .route("/payments", post(ln::pay).get(api::list_payments))
+        .route("/faucet", post(ln::faucet))
+        .route("/withdraw", post(ln::withdraw))
+        .route("/deposit", post(ln::deposit_address))
+        .route("/ws", get(api::ws))
+        .route("/", get(api::docs))
+        .fallback(api::not_found)
+        .layer(
+            CorsLayer::new()
+                .allow_origin(Any)
+                .allow_methods(Any)
+                .allow_headers(Any),
+        );
+
     let spa = ServeDir::new(&static_dir).fallback(ServeFile::new(static_dir.join("index.html")));
     let app = Router::new()
         .nest("/api", api)
+        .nest("/v1", v1)
         .route("/healthz", get(health))
         .fallback_service(spa)
+        .layer(axum::middleware::from_fn(api::api_host))
         .layer(TraceLayer::new_for_http())
         .with_state(state);
 

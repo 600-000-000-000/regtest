@@ -37,7 +37,7 @@ spec:
             - name: BITCOIND_PASS
               valueFrom: { secretKeyRef: { name: regtest-rpc, key: password } }
             - name: ELECTRUM_WS
-              value: wss://electrs.regtest.600.wtf
+              value: wss://electrum.regtest.600.wtf
             - name: FAUCET_SAT
               value: "10000000"      # 0.1 BTC per claim
             - name: LN_FAUCET_SAT
@@ -48,8 +48,10 @@ spec:
               value: "300"
           ports:
             - containerPort: 8000
+          # not /healthz: that one fails when bitcoind is down, but the
+          # Lightning API (api.regtest.600.wtf) should keep serving
           readinessProbe:
-            httpGet: { path: /healthz, port: 8000 }
+            httpGet: { path: /v1/node, port: 8000 }
             periodSeconds: 10
           livenessProbe:
             tcpSocket: { port: 8000 }
@@ -85,10 +87,22 @@ metadata:
 spec:
   ingressClassName: traefik
   tls:
-    - hosts: [regtest.600.wtf]
+    - hosts: [regtest.600.wtf, api.regtest.600.wtf]
       secretName: regtest-app-tls
   rules:
+    # website (explorer, faucet, wallet)
     - host: regtest.600.wtf
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: regtest-app
+                port: { number: 80 }
+    # public Lightning API + websocket: same process, so the ledger and the
+    # event stream are shared in-memory (docs at /, everything else under /v1)
+    - host: api.regtest.600.wtf
       http:
         paths:
           - path: /

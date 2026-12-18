@@ -25,12 +25,14 @@ use serde_json::{Value, json};
 
 use crate::db::{Db, now};
 use crate::error::{ApiError, AppResult};
+use crate::events::{Bus, Event};
 use crate::explorer::validate_address;
 use crate::rpc::{btc_str, sats};
 use crate::{AppState, client_ip};
 
-const INVOICE_EXPIRY: u64 = 3600;
-const MAX_INVOICE_SAT: u64 = 100_000_000; // 1 BTC
+pub const INVOICE_EXPIRY: u64 = 3600;
+pub const MAX_INVOICE_EXPIRY: u64 = 7 * 24 * 3600;
+pub const MAX_INVOICE_SAT: u64 = 100_000_000; // 1 BTC
 pub const NODE_ALIAS: &str = "600.wtf regtest sim";
 
 pub struct Node {
@@ -63,6 +65,7 @@ impl Node {
         amount_msat: u64,
         memo: &str,
         hash: sha256::Hash,
+        expiry: u64,
     ) -> Result<Bolt11Invoice, String> {
         let secp = Secp256k1::new();
         let mut secret = [0u8; 32];
@@ -73,19 +76,24 @@ impl Node {
             .payment_secret(PaymentSecret(secret))
             .current_timestamp()
             .min_final_cltv_expiry_delta(144)
-            .expiry_time(Duration::from_secs(INVOICE_EXPIRY))
+            .expiry_time(Duration::from_secs(expiry))
             .amount_milli_satoshis(amount_msat)
             .build_signed(|m: &Message| secp.sign_ecdsa_recoverable(m, &self.secret))
             .map_err(|e| e.to_string())
     }
 }
 
-fn account_id(headers: &HeaderMap) -> AppResult<String> {
+pub fn account_id(headers: &HeaderMap) -> AppResult<String> {
     let token = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .ok_or_else(|| ApiError::new(401, "Missing bearer token"))?;
+    account_from_token(token)
+}
+
+/// Account id for a raw 64-hex token (sha256 of the token bytes).
+pub fn account_from_token(token: &str) -> AppResult<String> {
     let raw = hex::decode(token.trim()).map_err(|_| ApiError::new(401, "Invalid token"))?;
     if raw.len() != 32 {
         return Err(ApiError::new(401, "Invalid token"));
@@ -93,7 +101,7 @@ fn account_id(headers: &HeaderMap) -> AppResult<String> {
     Ok(sha256::Hash::hash(&raw).to_string())
 }
 
-fn ensure_account(conn: &rusqlite::Connection, id: &str) -> rusqlite::Result<()> {
+pub fn ensure_account(conn: &rusqlite::Connection, id: &str) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT OR IGNORE INTO ln_accounts (id, balance_msat, created) VALUES (?1, 0, ?2)",
         params![id, now()],
@@ -122,7 +130,7 @@ fn book(
     Ok(conn.last_insert_rowid())
 }
 
-fn balance(conn: &rusqlite::Connection, account: &str) -> rusqlite::Result<i64> {
+pub fn balance(conn: &rusqlite::Connection, account: &str) -> rusqlite::Result<i64> {
     Ok(conn
         .query_row(
             "SELECT balance_msat FROM ln_accounts WHERE id = ?1",
@@ -184,6 +192,8 @@ pub struct InvoiceReq {
     amount_sat: u64,
     #[serde(default)]
     memo: String,
+    /// seconds, default 3600, max 7 days
+    expiry: Option<u64>,
 }
 
 pub async fn create_invoice(
@@ -197,6 +207,12 @@ pub async fn create_invoice(
             "Amount must be 1..={MAX_INVOICE_SAT} sat"
         )));
     }
+    let expiry = req.expiry.unwrap_or(INVOICE_EXPIRY);
+    if !(60..=MAX_INVOICE_EXPIRY).contains(&expiry) {
+        return Err(ApiError::bad_request(format!(
+            "Expiry must be 60..={MAX_INVOICE_EXPIRY} seconds"
+        )));
+    }
     let memo: String = req.memo.chars().take(200).collect();
     let mut preimage = [0u8; 32];
     thread_rng().fill_bytes(&mut preimage);
@@ -204,7 +220,7 @@ pub async fn create_invoice(
     let amount_msat = req.amount_sat * 1000;
     let invoice = st
         .node
-        .sign_invoice(amount_msat, &memo, hash)
+        .sign_invoice(amount_msat, &memo, hash, expiry)
         .map_err(ApiError::internal)?;
     let bolt11 = invoice.to_string();
     let created = now();
@@ -221,14 +237,17 @@ pub async fn create_invoice(
             amount_msat as i64,
             memo,
             created,
-            created + INVOICE_EXPIRY as i64
+            created + expiry as i64
         ],
     )?;
     Ok(Json(json!({
         "bolt11": bolt11,
         "payment_hash": hash.to_string(),
         "amount_msat": amount_msat,
-        "expires": created + INVOICE_EXPIRY as i64,
+        "memo": memo,
+        "status": "pending",
+        "created": created,
+        "expires": created + expiry as i64,
     })))
 }
 
@@ -262,7 +281,7 @@ pub struct Bolt11Req {
     amount_sat: Option<u64>,
 }
 
-fn parse_invoice(s: &str) -> AppResult<Bolt11Invoice> {
+pub fn parse_invoice(s: &str) -> AppResult<Bolt11Invoice> {
     let s = s.trim();
     let s = s
         .strip_prefix("lightning:")
@@ -353,7 +372,25 @@ pub async fn pay(
         "UPDATE ln_invoices SET status = 'paid', paid_at = ?1 WHERE payment_hash = ?2",
         params![now(), hash],
     )?;
+    let (payer_bal, payee_bal) = (balance(&tx, &payer)?, balance(&tx, &payee)?);
     tx.commit()?;
+    drop(conn);
+    st.events.publish(
+        Event::new(&payee, "invoice.paid", amount_msat, &memo_out, payee_bal)
+            .hash(&hash)
+            .preimage(&preimage),
+    );
+    st.events.publish(
+        Event::new(
+            &payer,
+            "payment.settled",
+            -amount_msat,
+            &memo_out,
+            payer_bal,
+        )
+        .hash(&hash)
+        .preimage(&preimage),
+    );
     Ok(Json(json!({
         "status": "paid",
         "payment_hash": hash,
@@ -390,9 +427,17 @@ pub async fn faucet(
         "Faucet drip ⚡",
         None,
     )?;
+    let bal = balance(&tx, &id)?;
     tx.commit()?;
     drop(conn);
     st.db.faucet_confirm(claim_id, "ln")?;
+    st.events.publish(Event::new(
+        &id,
+        "faucet.credited",
+        amount as i64 * 1000,
+        "Faucet drip ⚡",
+        bal,
+    ));
     Ok(Json(json!({ "amount_sat": amount })))
 }
 
@@ -416,23 +461,18 @@ pub async fn withdraw(
     }
     validate_address(&st.rpc, req.address.trim()).await?;
     let msat = req.amount_sat as i64 * 1000;
-    let payment_id = {
+    let memo = format!("Swap out to {}", req.address.trim());
+    let (payment_id, bal_after) = {
         let mut conn = st.db.conn();
         let tx = conn.transaction()?;
         ensure_account(&tx, &id)?;
         if balance(&tx, &id)? < msat {
             return Err(ApiError::bad_request("Insufficient balance"));
         }
-        let pid = book(
-            &tx,
-            &id,
-            -msat,
-            "withdraw",
-            &format!("Swap out to {}", req.address.trim()),
-            None,
-        )?;
+        let pid = book(&tx, &id, -msat, "withdraw", &memo, None)?;
+        let bal = balance(&tx, &id)?;
         tx.commit()?;
-        pid
+        (pid, bal)
     };
     match st
         .rpc
@@ -447,13 +487,24 @@ pub async fn withdraw(
                 "UPDATE ln_payments SET ref = ?1 WHERE id = ?2",
                 params![txid, payment_id],
             )?;
+            st.events
+                .publish(Event::new(&id, "withdrawal.sent", -msat, &memo, bal_after).txid(&txid));
             Ok(Json(json!({ "txid": txid })))
         }
         Err(e) => {
             let mut conn = st.db.conn();
             let tx = conn.transaction()?;
             book(&tx, &id, msat, "refund", "Swap out failed, refunded", None)?;
+            let bal = balance(&tx, &id)?;
             tx.commit()?;
+            drop(conn);
+            st.events.publish(Event::new(
+                &id,
+                "withdrawal.refunded",
+                msat,
+                "Swap out failed, refunded",
+                bal,
+            ));
             Err(e.into())
         }
     }
@@ -524,7 +575,14 @@ pub async fn deposit_watcher(st: Arc<AppState>) {
             ) else {
                 continue;
             };
-            if let Err(e) = credit_deposit(&st.db, addr, &format!("{txid}:{vout}"), amount, txid) {
+            if let Err(e) = credit_deposit(
+                &st.db,
+                &st.events,
+                addr,
+                &format!("{txid}:{vout}"),
+                amount,
+                txid,
+            ) {
                 tracing::error!("credit deposit {txid}:{vout}: {e}");
             }
         }
@@ -533,11 +591,13 @@ pub async fn deposit_watcher(st: Arc<AppState>) {
 
 fn credit_deposit(
     db: &Db,
+    events: &Bus,
     addr: &str,
     outpoint: &str,
     amount: i64,
     txid: &str,
 ) -> rusqlite::Result<()> {
+    const MEMO: &str = "Swap in (on-chain → ⚡)";
     let mut conn = db.conn();
     let Some(account): Option<String> = conn
         .query_row(
@@ -554,18 +614,15 @@ fn credit_deposit(
         "INSERT OR IGNORE INTO ln_deposits (outpoint, account, amount, ts) VALUES (?1, ?2, ?3, ?4)",
         params![outpoint, account, amount, now()],
     )?;
-    if inserted == 1 {
-        book(
-            &tx,
-            &account,
-            amount * 1000,
-            "deposit",
-            "Swap in (on-chain → ⚡)",
-            Some(txid),
-        )?;
-        tracing::info!("credited deposit {outpoint} ({amount} sat)");
+    if inserted == 0 {
+        return Ok(());
     }
-    tx.commit()
+    book(&tx, &account, amount * 1000, "deposit", MEMO, Some(txid))?;
+    let bal = balance(&tx, &account)?;
+    tx.commit()?;
+    tracing::info!("credited deposit {outpoint} ({amount} sat)");
+    events.publish(Event::new(&account, "deposit.confirmed", amount * 1000, MEMO, bal).txid(txid));
+    Ok(())
 }
 
 #[cfg(test)]
@@ -580,7 +637,7 @@ mod tests {
         // key is persisted
         assert_eq!(Node::load(&db).unwrap().pubkey, node.pubkey);
         let hash = sha256::Hash::hash(&[7u8; 32]);
-        let inv = node.sign_invoice(21_000, "beer", hash).unwrap();
+        let inv = node.sign_invoice(21_000, "beer", hash, 3600).unwrap();
         let s = inv.to_string();
         assert!(s.starts_with("lnbcrt210n1"), "{s}");
         let parsed = parse_invoice(&format!("lightning:{s}")).unwrap();

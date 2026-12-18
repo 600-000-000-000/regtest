@@ -135,7 +135,7 @@ export default function Faucet() {
 
       <Card title="Connect your own wallet" class="muted">
         <p>Point any regtest wallet (Electrum, Sparrow, BDK…) at the public Electrum server:</p>
-        <pre class="hex">{config()?.electrum_ws ?? 'wss://electrs.regtest.600.wtf'}</pre>
+        <pre class="hex">{config()?.electrum_ws ?? 'wss://electrum.regtest.600.wtf'}</pre>
         <p class="dim small">Blocks are mined every 10 minutes, on the dot, by a cronjob. Coins have no value. Please don't sell them to anyone.</p>
       </Card>
     </div>
