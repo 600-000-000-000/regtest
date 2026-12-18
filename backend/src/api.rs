@@ -22,6 +22,8 @@ use crate::error::{ApiError, AppResult};
 use crate::ln::{account_from_token, account_id, balance, ensure_account};
 
 const DOCS: &str = include_str!("api_docs.html");
+const SWAGGER: &str = include_str!("swagger.html");
+const OPENAPI: &str = include_str!("openapi.yaml");
 
 /// On the api.* host, serve the docs at `/` and keep the SPA away.
 pub async fn api_host(req: Request, next: Next) -> Response {
@@ -35,7 +37,7 @@ pub async fn api_host(req: Request, next: Next) -> Response {
         if path == "/" {
             return Html(DOCS).into_response();
         }
-        if !path.starts_with("/v1") && path != "/healthz" {
+        if !path.starts_with("/v1") && !matches!(path, "/healthz" | "/docs" | "/openapi.yaml") {
             return ApiError::not_found("Not found, see / for the API docs").into_response();
         }
     }
@@ -44,6 +46,21 @@ pub async fn api_host(req: Request, next: Next) -> Response {
 
 pub async fn docs() -> Html<&'static str> {
     Html(DOCS)
+}
+
+/// Swagger UI at /docs.
+pub async fn swagger() -> Html<&'static str> {
+    Html(SWAGGER)
+}
+
+pub async fn openapi() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "application/yaml; charset=utf-8"),
+            (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
+        ],
+        OPENAPI,
+    )
 }
 
 /// A fresh random API token. Nothing is stored until it's first used.

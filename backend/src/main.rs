@@ -223,6 +223,8 @@ async fn main() {
         .nest("/api", api)
         .nest("/v1", v1)
         .route("/healthz", get(health))
+        .route("/docs", get(api::swagger))
+        .route("/openapi.yaml", get(api::openapi))
         .fallback_service(spa)
         .layer(axum::middleware::from_fn(api::api_host))
         .layer(TraceLayer::new_for_http())

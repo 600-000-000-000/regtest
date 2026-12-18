@@ -44,7 +44,11 @@ stream stay consistent.
 
 ## Lightning API (api.regtest.600.wtf)
 
-Full docs are served at `https://api.regtest.600.wtf/` (source: `backend/src/api_docs.html`).
+Docs on the api host:
+
+- `/`: overview page (`backend/src/api_docs.html`)
+- `/docs`: Swagger UI with try-it-out (click **Authorize** and paste a token)
+- `/openapi.yaml`: OpenAPI 3.0 spec (`backend/src/openapi.yaml`, compiled into the binary). Keep it in sync when you change `/v1`.
 
 ```sh
 T=$(curl -s -X POST https://api.regtest.600.wtf/v1/accounts | jq -r .token)

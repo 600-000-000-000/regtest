@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>API docs · regtest.600.wtf</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.17.14/swagger-ui.css" />
+<style>
+  body { margin: 0; background: #fafafa; }
+  .banner { background: #f7931a; color: #111; font: 600 11px/1 ui-monospace, monospace; letter-spacing: .18em; text-transform: uppercase; text-align: center; padding: 6px 16px; }
+  .banner a { color: #111; }
+  .swagger-ui .topbar { display: none; }
+  .swagger-ui .info .title { font-family: Impact, 'Arial Narrow', sans-serif; letter-spacing: .01em; }
+  .swagger-ui .btn.authorize { color: #c46f00; border-color: #f7931a; }
+  .swagger-ui .btn.authorize svg { fill: #c46f00; }
+</style>
+</head>
+<body>
+<div class="banner">regtest · simulated lightning · sats are worthless · <a href="/">overview</a> · <a href="/openapi.yaml">openapi.yaml</a></div>
+<div id="swagger"></div>
+<script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.17.14/swagger-ui-bundle.js" crossorigin></script>
+<script>
+  window.ui = SwaggerUIBundle({
+    url: '/openapi.yaml',
+    dom_id: '#swagger',
+    deepLinking: true,
+    persistAuthorization: true,
+    tryItOutEnabled: true,
+    displayRequestDuration: true,
+    docExpansion: 'list',
+    defaultModelsExpandDepth: 0,
+  })
+</script>
+</body>
+</html>

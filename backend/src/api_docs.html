@@ -32,6 +32,8 @@
 <h1>api<span>.regtest.600.wtf</span></h1>
 <p class="dim">Create, pay and check <code>lnbcrt</code> invoices on the 600.wtf regtest Lightning simulator, and get a WebSocket push when they settle. It shares the ledger with the <a href="https://regtest.600.wtf/wallet">web wallet</a>, so invoices are payable across both.</p>
 
+<p><a href="/docs"><b>→ Interactive Swagger docs</b></a> · <a href="/openapi.yaml">openapi.yaml</a></p>
+
 <h2>Auth</h2>
 <p>A token is 32 random bytes as hex. Send it as <code>Authorization: Bearer &lt;token&gt;</code>. Grab one:</p>
 <pre>curl -X POST https://api.regtest.600.wtf/v1/accounts

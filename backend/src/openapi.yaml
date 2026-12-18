@@ -1,0 +1,418 @@
+openapi: 3.0.3
+info:
+  title: regtest.600.wtf Lightning API
+  version: 1.0.0
+  description: |
+    A simulated Lightning network on the 600.wtf **regtest** chain. Invoices are real, signed `lnbcrt…`
+    BOLT11 strings from a single node. Payments settle instantly against a shared ledger, the same one
+    the web wallet at https://regtest.600.wtf/wallet uses. Sats are worthless.
+
+    **Getting started:** call `POST /v1/accounts`, click **Authorize** and paste the token, then
+    `POST /v1/faucet` for 100k sats.
+
+    **Live events:** connect a WebSocket to `/v1/ws?token=<token>` (see `GET /v1/ws` below). Swagger
+    UI can't open WebSockets itself; use `websocat` or the browser.
+
+    Errors come back as `{"detail": "..."}`.
+  contact:
+    name: 600.wtf
+    url: https://600.wtf
+servers:
+  - url: /
+    description: this server
+  - url: https://api.regtest.600.wtf
+tags:
+  - name: account
+  - name: invoices
+  - name: payments
+  - name: on-chain
+    description: Move sats between Lightning and the regtest chain
+  - name: stream
+security:
+  - bearer: []
+paths:
+  /v1/accounts:
+    post:
+      tags: [account]
+      summary: Create an API token
+      description: Returns 32 random bytes as hex. Nothing is stored until the token is first used, and lost tokens can't be recovered.
+      security: []
+      responses:
+        "200":
+          description: New token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token: { $ref: "#/components/schemas/Token" }
+                  note: { type: string }
+  /v1/balance:
+    get:
+      tags: [account]
+      summary: Account balance
+      responses:
+        "200":
+          description: Balance
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  balance_msat: { type: integer, example: 102100000 }
+                  balance_sat: { type: integer, example: 102100 }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /v1/faucet:
+    post:
+      tags: [account]
+      summary: Get free sats
+      description: Credits 100,000 sats (configurable). Allowed once per 10 minutes per IP and per account.
+      responses:
+        "200":
+          description: Credited
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  amount_sat: { type: integer, example: 100000 }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/TooMany" }
+  /v1/node:
+    get:
+      tags: [account]
+      summary: Node info
+      description: Only invoices signed by this pubkey are routable.
+      security: []
+      responses:
+        "200":
+          description: Node
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  pubkey: { type: string, example: 034662c3cee2c00a0e7ce15aa8e7344c24b0961e1e073595431e3a3fb683c339cd }
+                  alias: { type: string, example: 600.wtf regtest sim }
+                  network: { type: string, example: regtest }
+
+  /v1/invoices:
+    post:
+      tags: [invoices]
+      summary: Create an invoice
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount_sat]
+              properties:
+                amount_sat: { type: integer, minimum: 1, maximum: 100000000, example: 2100 }
+                memo: { type: string, maxLength: 200, example: coffee }
+                expiry: { type: integer, minimum: 60, maximum: 604800, default: 3600, description: seconds }
+      responses:
+        "200":
+          description: Invoice
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Invoice" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    get:
+      tags: [invoices]
+      summary: List your invoices
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [all, pending, paid, expired], default: all }
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/offset"
+      responses:
+        "200":
+          description: Invoices, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  invoices:
+                    type: array
+                    items: { $ref: "#/components/schemas/Invoice" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /v1/invoices/{payment_hash}:
+    get:
+      tags: [invoices]
+      summary: Check an invoice
+      description: Anyone can check status. If the bearer token owns the invoice and it's paid, `preimage` is included.
+      security: [{}, { bearer: [] }]
+      parameters:
+        - name: payment_hash
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/Hash" }
+      responses:
+        "200":
+          description: Invoice
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Invoice" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/invoices/decode:
+    post:
+      tags: [invoices]
+      summary: Decode a BOLT11 invoice
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Bolt11Body" }
+      responses:
+        "200":
+          description: Decoded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  network: { type: string, example: Regtest }
+                  amount_msat: { type: integer, nullable: true, example: 2100000 }
+                  memo: { type: string }
+                  payment_hash: { $ref: "#/components/schemas/Hash" }
+                  payee: { type: string }
+                  routable: { type: boolean, description: "true if this node issued it, i.e. it's payable here" }
+                  expired: { type: boolean }
+                  expires_in: { type: integer, description: seconds }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /v1/payments:
+    post:
+      tags: [payments]
+      summary: Pay an invoice
+      description: Settles instantly or fails, so nothing stays in flight. Fees are always 0.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Bolt11Body" }
+      responses:
+        "200":
+          description: Paid
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, enum: [paid] }
+                  payment_hash: { $ref: "#/components/schemas/Hash" }
+                  preimage: { $ref: "#/components/schemas/Hash" }
+                  amount_msat: { type: integer, example: 2100000 }
+                  fee_msat: { type: integer, example: 0 }
+        "400":
+          description: "Unpayable: insufficient balance, already paid, expired, own invoice, or no route (foreign invoice)"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    get:
+      tags: [payments]
+      summary: Ledger history
+      description: Every credit (+) and debit (−) on the account.
+      parameters:
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/offset"
+      responses:
+        "200":
+          description: Entries, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  payments:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: integer }
+                        amount_msat: { type: integer, example: -2100000 }
+                        kind: { type: string, enum: [invoice, faucet, deposit, withdraw, refund] }
+                        memo: { type: string }
+                        payment_hash: { type: string, nullable: true }
+                        txid: { type: string, nullable: true }
+                        ts: { type: integer }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /v1/withdraw:
+    post:
+      tags: [on-chain]
+      summary: Swap out (Lightning → on-chain)
+      description: Debits the balance and sends on-chain from the faucet wallet. Refunded automatically if the send fails.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [address, amount_sat]
+              properties:
+                address: { type: string, example: bcrt1q6rz28mcfaxtmd6v789l9rrlrusdprr9pz3cppk }
+                amount_sat: { type: integer, minimum: 1000, maximum: 100000000 }
+      responses:
+        "200":
+          description: Broadcast
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  txid: { $ref: "#/components/schemas/Hash" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /v1/deposit:
+    post:
+      tags: [on-chain]
+      summary: Swap in (on-chain → Lightning)
+      description: Returns a deposit address. Coins sent to it are credited after 1 confirmation (a block every 10 minutes), and a `deposit.confirmed` event is pushed.
+      responses:
+        "200":
+          description: Address
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  address: { type: string }
+                  min_conf: { type: integer, example: 1 }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /v1/ws:
+    get:
+      tags: [stream]
+      summary: Event stream (WebSocket)
+      description: |
+        Upgrade to a WebSocket. Events come from the ledger's internal stream right after each change commits.
+
+        * `?token=<token>` (or the `Authorization` header): every event on the account, with
+          `preimage` and `balance_msat`.
+        * `?payment_hash=<hash>`: one invoice, no auth, for checkout pages. The `hello` message includes
+          the current `status`. If the invoice is already paid, `invoice.paid` follows immediately.
+          The preimage and balance are never sent.
+
+        The first message is always `{"type":"hello",…}`. Send the text `ping` to get `{"type":"pong"}`;
+        the server also sends a WebSocket ping every 30s. If you see `{"type":"lagged","missed":n}`,
+        re-sync with `GET /v1/payments`.
+
+        ```
+        websocat "wss://api.regtest.600.wtf/v1/ws?token=$TOKEN"
+        ```
+      security: [{}, { bearer: [] }]
+      parameters:
+        - name: token
+          in: query
+          schema: { $ref: "#/components/schemas/Token" }
+        - name: payment_hash
+          in: query
+          schema: { $ref: "#/components/schemas/Hash" }
+      responses:
+        "101":
+          description: Switching protocols. Messages are `Event` JSON objects.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Event" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      bearerFormat: 64 hex chars
+  parameters:
+    limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 500, default: 50 }
+    offset:
+      name: offset
+      in: query
+      schema: { type: integer, minimum: 0, default: 0 }
+  schemas:
+    Token:
+      type: string
+      pattern: "^[0-9a-f]{64}$"
+      example: 9f2c4e0a6b1d8c7e5f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e
+    Hash:
+      type: string
+      pattern: "^[0-9a-f]{64}$"
+      example: c84d8de37681e1238f78aed75aafb5fb461917b4df51169a7e61a6cb64add018
+    Bolt11Body:
+      type: object
+      required: [bolt11]
+      properties:
+        bolt11: { type: string, example: lnbcrt21u1p… }
+    Invoice:
+      type: object
+      properties:
+        payment_hash: { $ref: "#/components/schemas/Hash" }
+        bolt11: { type: string, example: lnbcrt21u1p… }
+        amount_msat: { type: integer, example: 2100000 }
+        memo: { type: string, example: coffee }
+        status: { type: string, enum: [pending, paid, expired] }
+        created: { type: integer, example: 1766050000 }
+        expires: { type: integer, example: 1766053600 }
+        paid_at: { type: integer, nullable: true }
+        preimage: { type: string, description: only for the owner, once paid }
+    Event:
+      type: object
+      required: [type]
+      properties:
+        type:
+          type: string
+          enum: [hello, invoice.paid, payment.settled, faucet.credited, deposit.confirmed, withdrawal.sent, withdrawal.refunded, lagged, pong, error]
+        payment_hash: { $ref: "#/components/schemas/Hash" }
+        amount_msat: { type: integer, description: "signed: + credit, − debit (absolute value on payment_hash streams)" }
+        fee_msat: { type: integer }
+        memo: { type: string }
+        preimage: { type: string, description: account streams only }
+        txid: { type: string, description: deposit/withdrawal events }
+        balance_msat: { type: integer, description: account streams only; balance after the event }
+        status: { type: string, description: "hello on payment_hash streams: pending | paid | expired" }
+        missed: { type: integer, description: lagged only }
+        ts: { type: integer }
+      example:
+        type: invoice.paid
+        payment_hash: c84d8de37681e1238f78aed75aafb5fb461917b4df51169a7e61a6cb64add018
+        amount_msat: 2100000
+        fee_msat: 0
+        memo: coffee
+        preimage: bc25700a68efa197e90ae703cf1e7c38a62d980c613751fb8f48230cd186f179
+        balance_msat: 102100000
+        ts: 1766050042
+    Error:
+      type: object
+      properties:
+        detail: { type: string, example: Insufficient balance }
+  responses:
+    BadRequest:
+      description: Bad request
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Unauthorized:
+      description: Missing or invalid bearer token
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    NotFound:
+      description: Not found
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    TooMany:
+      description: Cooldown active
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
