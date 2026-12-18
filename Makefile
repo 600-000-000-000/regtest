@@ -23,4 +23,4 @@ run:
 
 test:
 	cd backend && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
-	cd frontend && npm run build
+	cd frontend && npm test && npm run build

@@ -7,6 +7,8 @@ mod faucet;
 mod ln;
 mod rpc;
 mod schema;
+#[cfg(test)]
+mod tests;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -125,6 +127,65 @@ async fn bootstrap(rpc: &Rpc, mine: bool) -> Result<(), RpcError> {
     Ok(())
 }
 
+/// The whole HTTP surface: website API, public /v1 API, docs and the SPA.
+pub fn router(state: Arc<AppState>, static_dir: &std::path::Path) -> Router {
+    let api = Router::new()
+        .route("/config", get(config))
+        .route("/info", get(explorer::info))
+        .route("/blocks", get(explorer::blocks))
+        .route("/block/{id}", get(explorer::block))
+        .route("/tx/{txid}", get(explorer::tx))
+        .route("/mempool", get(explorer::mempool))
+        .route("/search/{q}", get(explorer::search))
+        .route("/faucet", post(faucet::claim))
+        .route("/ln/node", get(ln::node_info))
+        .route("/ln/wallet", get(ln::wallet))
+        .route("/ln/invoice", post(ln::create_invoice))
+        .route("/ln/invoice/{hash}", get(ln::invoice_status))
+        .route("/ln/decode", post(ln::decode))
+        .route("/ln/pay", post(ln::pay))
+        .route("/ln/faucet", post(ln::faucet))
+        .route("/ln/withdraw", post(ln::withdraw))
+        .route("/ln/deposit", post(ln::deposit_address));
+
+    // Public Lightning API: api.regtest.600.wtf/v1 (also reachable on the main host).
+    let v1 = Router::new()
+        .route("/accounts", post(api::create_account))
+        .route("/node", get(ln::node_info))
+        .route("/balance", get(api::get_balance))
+        .route(
+            "/invoices",
+            post(ln::create_invoice).get(api::list_invoices),
+        )
+        .route("/invoices/decode", post(ln::decode))
+        .route("/invoices/{hash}", get(api::get_invoice))
+        .route("/payments", post(ln::pay).get(api::list_payments))
+        .route("/faucet", post(ln::faucet))
+        .route("/withdraw", post(ln::withdraw))
+        .route("/deposit", post(ln::deposit_address))
+        .route("/ws", get(api::ws))
+        .route("/", get(api::docs))
+        .fallback(api::not_found)
+        .layer(
+            CorsLayer::new()
+                .allow_origin(Any)
+                .allow_methods(Any)
+                .allow_headers(Any),
+        );
+
+    let spa = ServeDir::new(static_dir).fallback(ServeFile::new(static_dir.join("index.html")));
+    Router::new()
+        .nest("/api", api)
+        .nest("/v1", v1)
+        .route("/healthz", get(health))
+        .route("/docs", get(api::swagger))
+        .route("/openapi.json", get(api::openapi))
+        .fallback_service(spa)
+        .layer(axum::middleware::from_fn(api::api_host))
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}
+
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt()
@@ -173,63 +234,12 @@ async fn main() {
             delay = (delay * 2).min(30);
         }
     });
-    tokio::spawn(ln::deposit_watcher(state.clone()));
+    tokio::spawn(ln::deposit_watcher(
+        state.clone(),
+        std::time::Duration::from_secs(15),
+    ));
 
-    let api = Router::new()
-        .route("/config", get(config))
-        .route("/info", get(explorer::info))
-        .route("/blocks", get(explorer::blocks))
-        .route("/block/{id}", get(explorer::block))
-        .route("/tx/{txid}", get(explorer::tx))
-        .route("/mempool", get(explorer::mempool))
-        .route("/search/{q}", get(explorer::search))
-        .route("/faucet", post(faucet::claim))
-        .route("/ln/node", get(ln::node_info))
-        .route("/ln/wallet", get(ln::wallet))
-        .route("/ln/invoice", post(ln::create_invoice))
-        .route("/ln/invoice/{hash}", get(ln::invoice_status))
-        .route("/ln/decode", post(ln::decode))
-        .route("/ln/pay", post(ln::pay))
-        .route("/ln/faucet", post(ln::faucet))
-        .route("/ln/withdraw", post(ln::withdraw))
-        .route("/ln/deposit", post(ln::deposit_address));
-
-    // Public Lightning API: api.regtest.600.wtf/v1 (also reachable on the main host).
-    let v1 = Router::new()
-        .route("/accounts", post(api::create_account))
-        .route("/node", get(ln::node_info))
-        .route("/balance", get(api::get_balance))
-        .route(
-            "/invoices",
-            post(ln::create_invoice).get(api::list_invoices),
-        )
-        .route("/invoices/decode", post(ln::decode))
-        .route("/invoices/{hash}", get(api::get_invoice))
-        .route("/payments", post(ln::pay).get(api::list_payments))
-        .route("/faucet", post(ln::faucet))
-        .route("/withdraw", post(ln::withdraw))
-        .route("/deposit", post(ln::deposit_address))
-        .route("/ws", get(api::ws))
-        .route("/", get(api::docs))
-        .fallback(api::not_found)
-        .layer(
-            CorsLayer::new()
-                .allow_origin(Any)
-                .allow_methods(Any)
-                .allow_headers(Any),
-        );
-
-    let spa = ServeDir::new(&static_dir).fallback(ServeFile::new(static_dir.join("index.html")));
-    let app = Router::new()
-        .nest("/api", api)
-        .nest("/v1", v1)
-        .route("/healthz", get(health))
-        .route("/docs", get(api::swagger))
-        .route("/openapi.json", get(api::openapi))
-        .fallback_service(spa)
-        .layer(axum::middleware::from_fn(api::api_host))
-        .layer(TraceLayer::new_for_http())
-        .with_state(state);
+    let app = router(state, &static_dir);
 
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
         .await

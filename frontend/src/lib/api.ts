@@ -177,6 +177,14 @@ export function fmtBtc(sat: number | bigint | null | undefined): string {
   return `${neg ? '-' : ''}${whole.toLocaleString('en-US')}.${frac}`
 }
 
+/** Parse a BTC amount string ("0.1", "1,5") into sats; null if malformed or > 8 decimals. */
+export function parseBtc(s: string): bigint | null {
+  const v = s.trim().replace(',', '.')
+  if (!/^\d+(\.\d{0,8})?$/.test(v)) return null
+  const [w, f = ''] = v.split('.')
+  return BigInt(w) * 100_000_000n + BigInt(f.padEnd(8, '0'))
+}
+
 export function fmtSats(sat: number | bigint | null | undefined): string {
   if (sat === null || sat === undefined) return '–'
   return Number(sat).toLocaleString('en-US')

@@ -1,20 +1,12 @@
 import { A, useSearchParams } from '@solidjs/router'
 import { createEffect, createResource, createSignal, For, Match, on, onCleanup, Show, Switch } from 'solid-js'
-import { ago, api, fmtBtc, fmtSats, type Decoded, type LnInvoice } from '../lib/api'
+import { ago, api, fmtBtc, fmtSats, parseBtc, type Decoded, type LnInvoice } from '../lib/api'
 import { config, fmtCountdown, info, nextBlockIn } from '../lib/store'
 import { isValidAddress, isValidMnemonic, loadMnemonic, newMnemonic, normalize } from '../lib/wallet'
 import { walletStore as ws } from '../lib/walletStore'
 import { Card, Copy, Hash, Loading, Notice, Qr } from '../components/ui'
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e))
-
-/** Parse a BTC amount string ("0.1", "1,5") into sats. */
-function parseBtc(s: string): bigint | null {
-  const v = s.trim().replace(',', '.')
-  if (!/^\d+(\.\d{0,8})?$/.test(v)) return null
-  const [w, f = ''] = v.split('.')
-  return BigInt(w) * 100_000_000n + BigInt(f.padEnd(8, '0'))
-}
 
 // ---------------------------------------------------------------------------
 

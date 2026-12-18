@@ -134,9 +134,34 @@ cd frontend && npm install && npm run dev    # :5173, proxies /api → :8000
 ```
 
 ```sh
-make test     # cargo fmt/clippy/test + frontend typecheck/build
+make test     # cargo fmt/clippy/test + frontend tests/typecheck/build
 make build    # docker image
 ```
+
+## Tests
+
+None of the tests need bitcoind, Fulcrum, Docker or network access, so they run as-is on GitHub Actions
+(`.github/workflows/ci.yml`: fmt, clippy, tests and `cargo audit` for the backend; vitest and build for the frontend;
+then a Docker build).
+
+**Backend** (`cd backend && cargo test`):
+
+- `src/tests.rs` starts the real router on a random port, pointed at an **in-process mock bitcoind** (JSON-RPC with
+  canned chain data, recorded calls and switchable failures), and drives it over HTTP and WebSocket. It covers
+  accounts/auth, invoice validation/listing/expiry, preimage visibility, pay rejections (own, double, expired, foreign
+  node, mainnet, insufficient), concurrent double-pay and overdraw races, faucet cooldowns, swap out (including refund on
+  failure), swap in (credited exactly once after 1 conf), WebSocket streams and filtering, host routing, CORS, the
+  OpenAPI document, explorer endpoints, and the Lightning API staying up with bitcoind down.
+- Unit tests live next to the code: `ln.rs` (bolt11 round-trip, ledger, cooldowns, amounts) and `schema.rs` (every
+  `/v1` route is in the generated spec).
+
+**Frontend** (`cd frontend && npm test`, vitest):
+
+- `wallet.test.ts`: BIP84 test vector, scripthashes, LN token derivation, coin selection, change and dust handling,
+  signing, the exact gap-limit scan, and balance/history deltas against a fake Electrum server with real transactions.
+- `electrum.test.ts`: the JSON-RPC-over-WebSocket client against a fake socket (id matching, batched frames,
+  notifications, errors, disconnects).
+- `api.test.ts`: exact BTC/sat parsing and formatting, and error handling in the API client.
 
 ## Website API (internal)
 

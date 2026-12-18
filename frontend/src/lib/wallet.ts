@@ -150,13 +150,16 @@ export class Wallet {
         const res = await Promise.all(
           batch.map((a) => el.request<{ tx_hash: string; height: number }[]>('blockchain.scripthash.get_history', [a.scripthash])),
         )
-        res.forEach((h, i) => {
-          if (h.length) {
+        // Walk in index order so the gap limit is exact: a hit only counts if
+        // it's within GAP of the previous used address (batching may overscan).
+        for (let i = 0; i < batch.length; i++) {
+          if (batch[i].index > lastUsed + GAP) break
+          if (res[i].length) {
             used.push(batch[i])
-            histories.set(batch[i].scripthash, h)
-            lastUsed = Math.max(lastUsed, batch[i].index)
+            histories.set(batch[i].scripthash, res[i])
+            lastUsed = batch[i].index
           }
-        })
+        }
         start += GAP
       }
       firstUnused[chain] = lastUsed + 1

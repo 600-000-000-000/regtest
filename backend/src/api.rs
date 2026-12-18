@@ -155,7 +155,7 @@ pub async fn list_invoices(
     };
     let conn = st.db.conn();
     let mut stmt = conn.prepare(&format!(
-        "SELECT * FROM ln_invoices WHERE account = ?1 {filter} ORDER BY created DESC LIMIT ?3 OFFSET ?4"
+        "SELECT * FROM ln_invoices WHERE account = ?1 {filter} ORDER BY created DESC, rowid DESC LIMIT ?3 OFFSET ?4"
     ))?;
     let invoices = stmt
         .query_map(params![id, now(), limit, offset], |r| invoice_row(r, true))?

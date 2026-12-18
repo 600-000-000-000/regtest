@@ -113,7 +113,7 @@ pub fn ensure_account(conn: &rusqlite::Connection, id: &str) -> rusqlite::Result
 }
 
 /// Credit/debit an account and log the movement. Must run inside a transaction.
-fn book(
+pub(crate) fn book(
     conn: &rusqlite::Connection,
     account: &str,
     msat: i64,
@@ -178,7 +178,7 @@ pub async fn wallet(State(st): State<Arc<AppState>>, headers: HeaderMap) -> AppR
         .collect::<Result<_, _>>()?;
     let mut stmt = conn.prepare(
         "SELECT payment_hash, bolt11, amount_msat, memo, created, expires FROM ln_invoices
-         WHERE account = ?1 AND status = 'pending' AND expires > ?2 ORDER BY created DESC LIMIT 10",
+         WHERE account = ?1 AND status = 'pending' AND expires > ?2 ORDER BY created DESC, rowid DESC LIMIT 10",
     )?;
     let pending: Vec<Value> = stmt
         .query_map(params![&id, now()], |r| {
@@ -595,8 +595,8 @@ pub async fn deposit_address(
 }
 
 /// Poll the faucet wallet for confirmed receives to deposit addresses.
-pub async fn deposit_watcher(st: Arc<AppState>) {
-    let mut tick = tokio::time::interval(Duration::from_secs(15));
+pub async fn deposit_watcher(st: Arc<AppState>, every: Duration) {
+    let mut tick = tokio::time::interval(every);
     loop {
         tick.tick().await;
         let txs: Vec<Value> = match st
