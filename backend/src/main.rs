@@ -5,6 +5,7 @@ mod events;
 mod explorer;
 mod faucet;
 mod ln;
+mod manifest;
 mod rpc;
 mod schema;
 #[cfg(test)]
@@ -119,8 +120,13 @@ async fn bootstrap(rpc: &Rpc, mine: bool) -> Result<(), RpcError> {
             let addr: String = rpc
                 .wallet("getnewaddress", json!(["mining", "bech32"]))
                 .await?;
-            tracing::info!("bootstrapping: mining 101 blocks to {addr}");
-            rpc.call::<Value>("generatetoaddress", json!([101, addr]))
+            let mut n = 101;
+            if let Some(hash) = manifest::mine_if_fresh(rpc, &addr).await? {
+                tracing::info!("mined the 600.wtf manifest into block 1 ({hash})");
+                n -= 1;
+            }
+            tracing::info!("bootstrapping: mining {n} blocks to {addr}");
+            rpc.call::<Value>("generatetoaddress", json!([n, addr]))
                 .await?;
         }
     }
@@ -137,6 +143,7 @@ pub fn router(state: Arc<AppState>, static_dir: &std::path::Path) -> Router {
         .route("/tx/{txid}", get(explorer::tx))
         .route("/mempool", get(explorer::mempool))
         .route("/search/{q}", get(explorer::search))
+        .route("/manifest", get(manifest::get))
         .route("/faucet", post(faucet::claim))
         .route("/ln/node", get(ln::node_info))
         .route("/ln/wallet", get(ln::wallet))

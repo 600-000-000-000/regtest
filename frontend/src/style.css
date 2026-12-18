@@ -337,3 +337,9 @@ a.hist-row:hover { text-decoration: none; background: var(--bg3); }
   .hist-row > :nth-child(3) { display: none; }
   .hist-row .amt { min-width: 0; }
 }
+
+/* manifest (block 1) */
+.manifest { margin-top: 16px; }
+.manifest .headline { font-size: 14px; color: var(--text, inherit); margin: 0; }
+.manifest-text { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 16px; font: 13px/1.6 var(--mono); white-space: pre-wrap; margin: 12px 0 10px; }
+.script-text { font: 12px/1.5 var(--mono); white-space: pre-wrap; word-break: break-word; margin: 6px 0 0; color: var(--dim); max-height: 320px; overflow: auto; }

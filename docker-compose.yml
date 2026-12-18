@@ -83,6 +83,8 @@ services:
         cli() { bitcoin-cli -regtest -rpcconnect=bitcoind -rpcport=18443 -rpcuser="$$RPC_USER" -rpcpassword="$$RPC_PASS" "$$@"; }
         while true; do
           sleep "$$MINE_INTERVAL"
+          # fresh chain: the app mines block 1 (the manifest) and the first 100
+          [ "$$(cli getblockcount)" -ge 101 ] || continue
           cli loadwallet faucet >/dev/null 2>&1 || true
           addr=$$(cli -rpcwallet=faucet getnewaddress mining bech32) && cli generatetoaddress 1 "$$addr" || echo "mining failed"
         done

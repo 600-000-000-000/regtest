@@ -88,6 +88,19 @@ afterAll(() => {
 })
 
 describe('on-chain', () => {
+  it('block 1 carries the 600.wtf manifest', async () => {
+    const m = await http('GET', '/api/manifest')
+    expect(m.height).toBe(1)
+    expect(m.headline).toMatch(/^600\.wtf /)
+    expect(m.text).toContain('THE 600.WTF REGTEST MANIFEST')
+    // bitcoind accepted it as a real block: same hash, and its coinbase pays out
+    expect(await rpc('getblockhash', [1])).toBe(m.hash)
+    const tx = await http('GET', `/api/tx/${m.txid}`)
+    expect(tx.vin[0].text).toBe(m.headline)
+    expect(tx.vout.find((o: any) => o.type === 'nulldata').text).toBe(m.text)
+    expect(tx.vout[0].value).toBe(5_000_000_000)
+  })
+
   it('faucet → Fulcrum sees it unconfirmed → confirms after a block', async () => {
     const addr = me.addr(0, 0).address
     const { txid, amount_sat } = await http('POST', '/api/faucet', { address: addr })

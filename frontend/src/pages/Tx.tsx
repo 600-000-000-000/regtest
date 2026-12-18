@@ -61,7 +61,17 @@ export default function TxPage() {
                   <For each={t().vin}>
                     {(i) => (
                       <div class="io-row">
-                        <Show when={!i.coinbase} fallback={<span class="tag">coinbase (newly mined)</span>}>
+                        <Show
+                          when={!i.coinbase}
+                          fallback={
+                            <div>
+                              <span class="tag">coinbase (newly mined)</span>
+                              <Show when={i.text}>
+                                <div class="script-text">“{i.text}”</div>
+                              </Show>
+                            </div>
+                          }
+                        >
                           <div>
                             <Show when={i.address} fallback={<span class="dim">unknown script</span>}>
                               <Hash value={i.address!} href={`/address/${i.address}`} n={12} />
@@ -84,11 +94,14 @@ export default function TxPage() {
                         <div>
                           <Show
                             when={o.address}
-                            fallback={<span class="dim mono small">{o.type === 'nulldata' ? `OP_RETURN ${o.asm?.replace('OP_RETURN ', '') ?? ''}` : o.type}</span>}
+                            fallback={<span class="dim mono small">{o.type === 'nulldata' ? (o.text ? 'OP_RETURN (text)' : `OP_RETURN ${o.asm?.replace('OP_RETURN ', '') ?? ''}`) : o.type}</span>}
                           >
                             <Hash value={o.address!} href={`/address/${o.address}`} n={12} />
                           </Show>
                           <div class="dim small">#{o.n} · {o.type}</div>
+                          <Show when={o.text}>
+                            <pre class="script-text">{o.text}</pre>
+                          </Show>
                         </div>
                         <span class="amt">{fmtBtc(o.value)}</span>
                       </div>

@@ -25,6 +25,8 @@ spec:
                 - |
                   set -e
                   cli() { bitcoin-cli -regtest -rpcconnect=bitcoind -rpcport=18443 -rpcuser="$RPC_USER" -rpcpassword="$RPC_PASS" "$@"; }
+                  # fresh chain: the app mines block 1 (the manifest) and the first 100
+                  [ "$(cli getblockcount)" -ge 101 ] || { echo "waiting for app bootstrap"; exit 0; }
                   cli loadwallet faucet >/dev/null 2>&1 || true
                   addr=$(cli -rpcwallet=faucet getnewaddress mining bech32)
                   cli generatetoaddress 1 "$addr"

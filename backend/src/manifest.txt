@@ -1,0 +1,21 @@
+THE 600.WTF REGTEST MANIFEST
+
+1. Sats here are worthless. That is the point.
+   Break things on this chain so you don't break them on the real one.
+
+2. A block every ten minutes, by cron.
+   No difficulty adjustment, no hashrate, no excuses.
+
+3. Keys stay in your browser. The server never sees your seed.
+   Not your keys, not your regtest coins.
+
+4. Lightning here is simulated and instant.
+   The invoices are real bolt11; the routing is a kind lie.
+
+5. Take what you need from the faucet.
+   The cooldown keeps it fair.
+
+6. This chain may be reset without notice.
+   If it matters, write it on the real one.
+
+Mined into block 1, because block 0 belongs to Satoshi.

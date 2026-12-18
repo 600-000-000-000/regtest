@@ -1,5 +1,5 @@
 import { A } from '@solidjs/router'
-import { createEffect, createResource, For, on, Show } from 'solid-js'
+import { createEffect, createResource, createSignal, For, on, Show } from 'solid-js'
 import { ago, api, fmtBtc, fmtSats } from '../lib/api'
 import { config, fmtCountdown, info, nextBlockIn } from '../lib/store'
 import { Card, Hash, Loading } from '../components/ui'
@@ -7,6 +7,9 @@ import { Card, Hash, Loading } from '../components/ui'
 export default function Explorer() {
   const [blocks, { refetch: refetchBlocks }] = createResource(() => api.blocks(undefined, 12))
   const [mempool, { refetch: refetchMempool }] = createResource(api.mempool)
+  // chains bootstrapped before the manifest existed have none: just hide it
+  const [manifest] = createResource(() => api.manifest().catch(() => null))
+  const [showManifest, setShowManifest] = createSignal(false)
 
   // refresh lists whenever the info poll sees a new tip or mempool change
   createEffect(
@@ -112,6 +115,33 @@ export default function Explorer() {
           </Show>
         </Card>
       </div>
+
+      <Show when={manifest()}>
+        {(m) => (
+          <Card
+            class="manifest"
+            title={
+              <>
+                Manifest <span class="dim small">· block <A href={`/block/${m().hash}`}>#{m().height}</A></span>
+              </>
+            }
+            extra={
+              <button class="link" onClick={() => setShowManifest(!showManifest())}>
+                {showManifest() ? 'hide' : 'read it'}
+              </button>
+            }
+          >
+            <p class="headline mono">“{m().headline}”</p>
+            <Show when={showManifest()}>
+              <pre class="manifest-text">{m().text}</pre>
+              <p class="dim small">
+                Read straight from the coinbase of block {m().height}: headline in the scriptSig, text in an OP_RETURN
+                output of <A href={`/tx/${m().txid}`}>{m().txid.slice(0, 12)}…</A>
+              </p>
+            </Show>
+          </Card>
+        )}
+      </Show>
     </>
   )
 }

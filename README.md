@@ -23,6 +23,15 @@ token), so restoring the 12 words restores the Lightning balance as well. The se
 - **Swap out**: debits LN and sends on-chain from the faucet wallet.
 - **Swap in**: gives you a faucet-wallet deposit address; it's credited to LN after 1 confirmation (polled every 15s).
 
+## The manifest (block 1)
+
+Regtest's genesis block is fixed by consensus, and wallets check its hash, so the 600.wtf manifest lives in **block 1**.
+On a fresh chain the app builds that block itself (`backend/src/manifest.rs`). The headline goes in the coinbase
+scriptSig, the full text (`backend/src/manifest.txt`) goes in a zero-value OP_RETURN output of the coinbase, and the
+block is ground and handed to bitcoind with `submitblock`. The explorer shows it on the home page (`GET /api/manifest`,
+read back from the chain), and the tx view decodes readable coinbase and OP_RETURN text. A chain that already has
+blocks keeps its history, so reset it to get the manifest (`docker compose down -v`, or delete the bitcoind PVC).
+
 ## Architecture
 
 ```

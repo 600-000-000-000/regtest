@@ -166,7 +166,10 @@ pub async fn tx(
             v.iter()
                 .map(|i| {
                     if i.get("coinbase").is_some() {
-                        json!({ "coinbase": true })
+                        json!({
+                            "coinbase": true,
+                            "text": i["coinbase"].as_str().and_then(|h| crate::manifest::hex_script_text(h, 1)),
+                        })
                     } else {
                         json!({
                             "txid": i["txid"],
@@ -190,6 +193,11 @@ pub async fn tx(
                         "address": script_addr(&o["scriptPubKey"]),
                         "type": o["scriptPubKey"]["type"],
                         "asm": if o["scriptPubKey"]["type"] == "nulldata" { o["scriptPubKey"]["asm"].clone() } else { Value::Null },
+                        "text": if o["scriptPubKey"]["type"] == "nulldata" {
+                            o["scriptPubKey"]["hex"].as_str().and_then(|h| crate::manifest::hex_script_text(h, 0))
+                        } else {
+                            None
+                        },
                     })
                 })
                 .collect()

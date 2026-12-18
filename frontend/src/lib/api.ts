@@ -66,9 +66,18 @@ export interface Tx {
   blockhash: string | null
   height: number | null
   time: number | null
-  vin: { coinbase?: boolean; txid?: string; vout?: number; address?: string | null; value?: number | null }[]
-  vout: { n: number; value: number; address: string | null; type: string; asm: string | null }[]
+  vin: { coinbase?: boolean; text?: string | null; txid?: string; vout?: number; address?: string | null; value?: number | null }[]
+  vout: { n: number; value: number; address: string | null; type: string; asm: string | null; text?: string | null }[]
   hex: string
+}
+
+export interface Manifest {
+  height: number
+  hash: string
+  txid: string
+  time: number
+  headline: string
+  text: string
 }
 
 export interface MempoolEntry {
@@ -148,6 +157,7 @@ export const api = {
   block: (id: string) => request<Block>('GET', `/block/${encodeURIComponent(id)}`),
   tx: (txid: string) => request<Tx>('GET', `/tx/${encodeURIComponent(txid)}`),
   mempool: () => request<{ count: number; txs: MempoolEntry[] }>('GET', '/mempool'),
+  manifest: () => request<Manifest>('GET', '/manifest'),
   search: (q: string) => request<{ type: 'block' | 'tx' | 'address'; id: string }>('GET', `/search/${encodeURIComponent(q)}`),
   faucet: (address: string) => request<{ txid: string; amount_sat: number }>('POST', '/faucet', { address }),
   ln: {

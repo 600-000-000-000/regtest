@@ -4,7 +4,7 @@ import { A, Route, Router, useNavigate, type RouteSectionProps } from '@solidjs/
 import { createSignal, Show } from 'solid-js'
 import './style.css'
 import { api } from './lib/api'
-import { fmtCountdown, info, nextBlockIn } from './lib/store'
+import { config, fmtCountdown, info, nextBlockIn } from './lib/store'
 import Explorer from './pages/Explorer'
 import BlockPage from './pages/Block'
 import TxPage from './pages/Tx'
@@ -68,7 +68,11 @@ function Layout(props: RouteSectionProps) {
       <main>{props.children}</main>
       <footer>
         <span>
-          a block every 10 minutes, on the dot · on-chain via Fulcrum · ⚡ is simulated · part of <a href="https://600.wtf">600.wtf</a>
+          a block every 10 minutes, on the dot · on-chain via{' '}
+          <a href={config()?.electrum_ws ?? 'wss://electrum.regtest.600.wtf'} title="Electrum server (WebSocket), for wallets">
+            Fulcrum
+          </a>{' '}
+          · ⚡ is simulated · <a href="/docs" rel="external">API docs</a> · part of <a href="https://600.wtf">600.wtf</a>
         </span>
       </footer>
     </>
