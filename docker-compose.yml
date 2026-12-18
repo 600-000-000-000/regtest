@@ -1,0 +1,112 @@
+# Local regtest stack: bitcoind + Fulcrum + miner + the app.
+#
+#   docker compose up -d --build
+#   open http://localhost:8000          (website)
+#        http://localhost:8000/docs     (API docs; the api.* host routing is k8s-only)
+#
+# Electrum: tcp localhost:50001, ws://localhost:50003. RPC: localhost:18443.
+# Blocks are mined every MINE_INTERVAL seconds (default 600; e.g. MINE_INTERVAL=30).
+
+x-rpc: &rpc
+  RPC_USER: ${RPC_USER:-regtest}
+  RPC_PASS: ${RPC_PASS:-regtest}
+
+services:
+  bitcoind:
+    image: bitcoin/bitcoin:29.1
+    restart: unless-stopped
+    environment: *rpc
+    command:
+      - bitcoind
+      - -regtest
+      - -datadir=/data
+      - -printtoconsole
+      - -server
+      - -txindex=1
+      - -fallbackfee=0.0002
+      - -rpcbind=0.0.0.0
+      - -rpcallowip=0.0.0.0/0
+      - -rpcport=18443
+      - -rpcthreads=16
+      - -rpcworkqueue=128
+      - -rpcuser=${RPC_USER:-regtest}
+      - -rpcpassword=${RPC_PASS:-regtest}
+    ports:
+      - "127.0.0.1:${RPC_PORT:-18443}:18443"
+    volumes:
+      - bitcoind:/data
+    healthcheck:
+      test: ["CMD-SHELL", "bitcoin-cli -regtest -rpcport=18443 -rpcuser=$$RPC_USER -rpcpassword=$$RPC_PASS getblockchaininfo >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  fulcrum:
+    image: cculianu/fulcrum:latest
+    restart: unless-stopped
+    environment: *rpc
+    depends_on:
+      bitcoind: { condition: service_healthy }
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        cat > /tmp/fulcrum.conf <<CONF
+        datadir = /data
+        bitcoind = bitcoind:18443
+        rpcuser = $$RPC_USER
+        rpcpassword = $$RPC_PASS
+        tcp = 0.0.0.0:50001
+        ws = 0.0.0.0:50003
+        peering = false
+        announce = false
+        polltime = 1
+        CONF
+        exec Fulcrum /tmp/fulcrum.conf
+    ports:
+      - "${ELECTRUM_TCP_PORT:-50001}:50001"
+      - "${ELECTRUM_WS_PORT:-50003}:50003"
+    volumes:
+      - fulcrum:/data
+
+  miner:
+    image: bitcoin/bitcoin:29.1
+    restart: unless-stopped
+    environment:
+      <<: *rpc
+      MINE_INTERVAL: ${MINE_INTERVAL:-600}
+    depends_on:
+      bitcoind: { condition: service_healthy }
+      app: { condition: service_started }
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        cli() { bitcoin-cli -regtest -rpcconnect=bitcoind -rpcport=18443 -rpcuser="$$RPC_USER" -rpcpassword="$$RPC_PASS" "$$@"; }
+        while true; do
+          sleep "$$MINE_INTERVAL"
+          cli loadwallet faucet >/dev/null 2>&1 || true
+          addr=$$(cli -rpcwallet=faucet getnewaddress mining bech32) && cli generatetoaddress 1 "$$addr" || echo "mining failed"
+        done
+
+  app:
+    build: .
+    image: 600-regtest:local
+    restart: unless-stopped
+    depends_on:
+      bitcoind: { condition: service_healthy }
+    environment:
+      BITCOIND_URL: http://bitcoind:18443
+      BITCOIND_USER: ${RPC_USER:-regtest}
+      BITCOIND_PASS: ${RPC_PASS:-regtest}
+      ELECTRUM_WS: ${ELECTRUM_WS:-ws://localhost:${ELECTRUM_WS_PORT:-50003}}
+      BLOCK_INTERVAL_SECS: ${MINE_INTERVAL:-600}
+      FAUCET_COOLDOWN_SECS: ${FAUCET_COOLDOWN_SECS:-600}
+      RUST_LOG: ${RUST_LOG:-info}
+    ports:
+      - "${PORT:-8000}:8000"
+    volumes:
+      - app:/data
+
+volumes:
+  bitcoind:
+  fulcrum:
+  app:

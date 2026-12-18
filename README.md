@@ -124,6 +124,26 @@ peer address.
 
 ## Local dev
 
+### Docker Compose (whole regtest stack)
+
+```sh
+docker compose up -d --build --wait     # or: make up
+```
+
+- bitcoind (regtest, txindex), RPC on `127.0.0.1:18443` (`regtest`/`regtest`)
+- Fulcrum: Electrum TCP `localhost:50001`, WebSocket `ws://localhost:50003`
+- miner: one block every `MINE_INTERVAL` seconds (default 600) to the faucet wallet
+- app: http://localhost:8000 (website, `/v1` API, `/docs`). The app mines the first 101 blocks itself.
+
+Overrides via env or `.env`: `RPC_USER`, `RPC_PASS`, `MINE_INTERVAL`, `FAUCET_COOLDOWN_SECS`, `PORT`, `RPC_PORT`,
+`ELECTRUM_TCP_PORT`, `ELECTRUM_WS_PORT`. For fast local testing:
+`MINE_INTERVAL=30 FAUCET_COOLDOWN_SECS=5 docker compose up -d --build --wait`. Reset the chain with
+`docker compose down -v`.
+
+The `api.` host routing needs a hostname starting with `api.`, e.g. `curl -H 'Host: api.localhost' localhost:8000/`.
+
+### Without Docker
+
 ```sh
 bitcoind -regtest -txindex -fallbackfee=0.0002 -rpcuser=regtest -rpcpassword=regtest -daemon
 Fulcrum fulcrum.conf     # bitcoind=127.0.0.1:18443, ws=0.0.0.0:50003
@@ -136,11 +156,13 @@ cd frontend && npm install && npm run dev    # :5173, proxies /api → :8000
 ```sh
 make test     # cargo fmt/clippy/test + frontend tests/typecheck/build
 make build    # docker image
+make up       # docker compose stack
+make e2e      # end-to-end tests against it
 ```
 
 ## Tests
 
-None of the tests need bitcoind, Fulcrum, Docker or network access, so they run as-is on GitHub Actions
+The unit and integration tests need no bitcoind, Fulcrum, Docker or network access, so they run as-is on GitHub Actions
 (`.github/workflows/ci.yml`: fmt, clippy, tests and `cargo audit` for the backend; vitest and build for the frontend;
 then a Docker build).
 
@@ -162,6 +184,13 @@ then a Docker build).
 - `electrum.test.ts`: the JSON-RPC-over-WebSocket client against a fake socket (id matching, batched frames,
   notifications, errors, disconnects).
 - `api.test.ts`: exact BTC/sat parsing and formatting, and error handling in the API client.
+
+**End-to-end** (`cd frontend && npm run e2e`, needs the compose stack): `e2e/regtest.e2e.test.ts` runs the real
+browser wallet code against real bitcoind and Fulcrum. It claims from the on-chain faucet, sees the tx in Fulcrum
+unconfirmed and then confirmed, signs and broadcasts a spend, and checks the explorer. On the Lightning side it pays an
+invoice between two accounts and checks the WebSocket events, then swaps out to the browser wallet and swaps in from
+it (credited exactly once). CI runs it in the `e2e` job (`docker compose up --wait`, then `npm run e2e`). Set
+`E2E_URL`, `E2E_ELECTRUM` or `E2E_RPC` to point it elsewhere.
 
 ## Website API (internal)
 

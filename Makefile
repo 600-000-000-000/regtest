@@ -1,4 +1,4 @@
-.PHONY: build run test
+.PHONY: build run test up down e2e
 
 IMAGE_NAME = 600-regtest
 CONTAINER_NAME = 600-regtest
@@ -24,3 +24,14 @@ run:
 test:
 	cd backend && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 	cd frontend && npm test && npm run build
+
+# Local regtest stack (bitcoind + Fulcrum + miner + app), see docker-compose.yml.
+up:
+	docker compose up -d --build --wait
+
+down:
+	docker compose down
+
+# Needs `make up` (start it with FAUCET_COOLDOWN_SECS=5 to rerun quickly).
+e2e:
+	cd frontend && npm run e2e
